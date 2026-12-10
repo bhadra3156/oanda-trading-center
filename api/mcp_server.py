@@ -179,7 +179,9 @@ async def live_loop(telegram):
                             lines.append(f"{'🟢' if g['dir'] == 'long' else '🔴'} *{_pretty(inst)}* {g['dir'].upper()} — grade *{g['grade']}* "
                                          f"(score {g['net']:+d}) · price {rd.get('price')} · ATR {rd.get('atr')}")
                         last_grades[inst] = key
-                    if lines and alerts_on:
+                    # 4H setup messages switched off: Telegram trade alerts now come
+                    # only from daily-trend flips (api/daily_trend.py).
+                    if lines and alerts_on and os.getenv("H4_SETUP_ALERTS", "off").lower() == "on":
                         telegram.send("📊 *New 4H setups* (Trading Machine rules)\n" + "\n".join(lines) +
                                       "\n\nCheck the chart, then size it in the Trading Machine.")
                 # breakeven nudges

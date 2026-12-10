@@ -22,6 +22,7 @@ from api.supabase_client import SupabaseClient
 from api.calculator      import PositionCalculator
 from api.news_check      import get_all_upcoming_events, check_news_blackout
 from api.backtest        import run_backtest
+from api                 import daily_trend
 from api.auto_trader     import (
     check_new_signals, safety_check, add_pending_trade,
     check_expired_trades, process_telegram_reply,
@@ -229,6 +230,24 @@ def get_history(count: int = 50):
         raise _oanda_http_error(e)
 
 
+# ── DAILY TREND (read-only; dashboard panel) ─────────────────────────────────
+_daily_cache = {"t": 0, "data": None}
+
+@app.get("/api/daily-trend")
+def get_daily_trend():
+    import time as _t
+    try:
+        if not _daily_cache["data"] or _t.time() - _daily_cache["t"] > 900:
+            snap = daily_trend.snapshot(mcp_server._live)
+            _daily_cache["data"] = {i: {k: v for k, v in d.items() if k != "closes"} for i, d in snap.items()}
+            _daily_cache["t"] = _t.time()
+        return {"ok": True, "markets": _daily_cache["data"],
+                "rule": "Bullish = daily close above a rising 50-day EMA; Bearish = below a falling one",
+                "alertTime": "Weekdays 07:00 UTC (London open)"}
+    except Exception as e:
+        raise _oanda_http_error(e)
+
+
 # ── SYNC SNAPSHOT (read-only; for the "Send to Trading Machine" button) ──────
 @app.get("/api/sync-snapshot")
 def sync_snapshot(closed: int = 100):
@@ -272,16 +291,7 @@ def _analyse_one(inst: str) -> dict:
         except Exception as e:
             logger.error(f"Supabase save error: {e}")
 
-        # Standard Telegram alert (non-auto)
-        alert_key = f"{inst}_{sig['signal']}_{sig.get('price','')}"
-        if alert_key not in _alerted:
-            try:
-                telegram.send_signal(inst, sig or {})
-                _alerted.add(alert_key)
-                if len(_alerted) > 100:
-                    _alerted.clear()
-            except Exception:
-                pass
+        # H4 signals no longer send Telegram alerts (daily-trend alerts replace them).
     else:
         sig["ai"] = None
 
@@ -310,15 +320,7 @@ async def get_signals():
             else:
                 results[inst] = result
 
-        # ── AUTO-TRADER: process new signals ─────────────────────────────────
-        try:
-            new_sigs = check_new_signals(results)
-            for sig in new_sigs:
-                await asyncio.get_running_loop().run_in_executor(
-                    _executor, _process_auto_signal, sig
-                )
-        except Exception as e:
-            logger.error(f"Auto-trader signal processing error: {e}")
+        # H4 signals no longer trigger the YES/NO auto-trader; see api/daily_trend.py.
 
         # Save daily account snapshot (once per scan)
         try:
@@ -332,62 +334,6 @@ async def get_signals():
         return {"ok": True, "signals": results, "timestamp": datetime.utcnow().isoformat()}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-
-
-def _process_auto_signal(sig: dict):
-    """
-    Called when a NEW signal is detected.
-    Runs safety checks, sends Telegram alert if passed.
-    """
-    inst       = sig.get("instrument", "")
-    direction  = sig.get("signal", "")
-    confidence = sig.get("confidence", 0)
-
-    logger.info(f"Auto-trader: processing NEW signal {inst} {direction} ({confidence}%)")
-
-    # Check news blackout first — notify with details if blocked
-    try:
-        news = check_news_blackout(inst)
-        if news.get("in_blackout"):
-            telegram.send_news_block(inst, sig, news)
-            logger.info(f"Auto-trader: {inst} blocked by news blackout")
-            return
-    except Exception as e:
-        logger.error(f"News check error in auto-trader: {e}")
-
-    # Run safety checks
-    corr_checker = check_correlation if CORRELATION_AVAILABLE else None
-    passed, reason = safety_check(sig, oanda, corr_checker)
-
-    if not passed:
-        # Only notify for important blocks (not just low confidence)
-        if "confidence" not in reason.lower():
-            telegram.send_trade_blocked(inst, direction, reason)
-        logger.info(f"Auto-trader: {inst} blocked — {reason}")
-        return
-
-    # Calculate position size with correlation adjustment (Fix 9)
-    try:
-        account     = oanda.get_account_summary()
-        balance     = float(account.get("balance", 0))
-        atr         = sig.get("atr", 0)
-        open_trades = oanda.get_open_trades()
-        units       = calculate_units(balance, atr, sig, open_trades=open_trades)
-
-        if units <= 0:
-            logger.warning(f"Auto-trader: {inst} — calculated 0 units, skipping")
-            return
-
-        # Store as pending trade
-        add_pending_trade(sig, units)
-
-        # Send Telegram alert asking for YES/NO
-        ai = sig.get("ai") or {}
-        telegram.send_signal_alert(inst, sig, ai, units)
-        logger.info(f"Auto-trader: alert sent for {inst} {direction} {units} units")
-
-    except Exception as e:
-        logger.error(f"Auto-trader signal processing error: {e}")
 
 
 # ── BACKGROUND TASK: Poll Telegram for replies ────────────────────────────────
@@ -457,6 +403,9 @@ async def telegram_polling_loop():
 async def startup_event():
     asyncio.create_task(telegram_polling_loop())
     asyncio.create_task(mcp_server.live_loop(telegram))
+    asyncio.create_task(daily_trend.daily_trend_loop(
+        oanda, mcp_server._live, telegram, check_news_blackout,
+        check_correlation if CORRELATION_AVAILABLE else None))
     logger.info("Auto-trader background task launched")
 
 

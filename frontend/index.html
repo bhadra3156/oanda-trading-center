@@ -200,6 +200,18 @@ nav{background:rgba(8,11,15,0.96);backdrop-filter:blur(20px);border-bottom:1px s
 @media(max-width:1200px){.sig-grid{grid-template-columns:repeat(4,1fr)}}
 @media(max-width:900px){.sig-grid{grid-template-columns:repeat(3,1fr)}.acc-strip{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:600px){.sig-grid{grid-template-columns:repeat(2,1fr)}.acc-strip{grid-template-columns:repeat(2,1fr)}}
+
+/* daily trend panel */
+.dt-note{font-size:11.5px;color:var(--muted2);margin:-4px 0 10px;line-height:1.5}
+.dt-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:1.5rem}
+.dt-card{background:var(--bg2);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+.dt-card.up{border-color:rgba(63,185,80,0.35)}.dt-card.down{border-color:rgba(248,81,73,0.35)}
+.dt-name{font-size:12px;font-weight:700}
+.dt-trend{font-family:var(--mono);font-size:13px;font-weight:700;margin-top:4px}
+.dt-trend.up{color:var(--green)}.dt-trend.down{color:var(--red)}.dt-trend.flat{color:var(--muted)}
+.dt-sub{font-size:10px;color:var(--muted);font-family:var(--mono);margin-top:3px}
+.dt-flip{display:inline-block;font-size:9px;font-weight:800;padding:1px 6px;border-radius:4px;background:var(--ydim);color:var(--gold);margin-left:4px}
+.dt-empty{grid-column:1/-1;text-align:center;padding:1.5rem;color:var(--muted);font-family:var(--mono);font-size:12px}
 </style>
 </head>
 <script src="trade-key.js"></script>
@@ -237,17 +249,16 @@ nav{background:rgba(8,11,15,0.96);backdrop-filter:blur(20px);border-bottom:1px s
     <div class="acc-card gold"><div class="acc-lbl">Today's P&amp;L</div><div class="acc-val" id="a-pnl">&mdash;</div><div class="acc-sub" id="a-wr">0 trades</div></div>
     <div class="acc-card" id="a-mcard"><div class="acc-lbl">Margin Available</div><div class="acc-val" id="a-mar">&mdash;</div><div class="acc-sub" id="a-marpct">&mdash;% of NAV</div></div>
     <div class="acc-card p"><div class="acc-lbl">Open Positions</div><div class="acc-val gold" id="a-pos">&mdash;</div><div class="acc-sub" id="a-ts">&mdash;</div></div>
-    <div class="acc-card"><div class="acc-lbl">Last Scan</div><div class="acc-val" style="font-size:1rem;color:var(--muted2)" id="a-scan">&mdash;</div><div class="acc-sub">H4 signals</div></div>
+    <div class="acc-card"><div class="acc-lbl">Next Daily Alert</div><div class="acc-val" style="font-size:1rem;color:var(--muted2)" id="a-scan">&mdash;</div><div class="acc-sub">07:00 UTC, weekdays</div></div>
   </div>
 
-  <!-- SIGNALS -->
+  <!-- DAILY TREND (replaces the H4 GROQ signals) -->
   <div class="sec-hdr">
-    <div class="sec-title"> H4 AI Signals &mdash; GROQ + Claude AI</div>
-    <div class="sec-badge gold" id="sig-summary">Scanning 8 instruments...</div>
+    <div class="sec-title"> Daily Trend &mdash; Telegram alerts</div>
+    <div class="sec-badge gold" id="dt-summary">Loading...</div>
   </div>
-  <div class="sig-grid" id="sig-grid">
-    <!-- Loading skeletons -->
-  </div>
+  <div class="dt-note">Telegram alerts fire only when a market&rsquo;s <b>daily</b> trend flips to Bullish or Bearish (daily close vs a rising/falling 50-day EMA, same as the Trading Machine&rsquo;s D arrow). Checked on closed daily candles and sent weekdays at 07:00 UTC (London open). Reply YES + market to trade at 1% risk, stop 1.5&times; and target 2.5&times; daily ATR.</div>
+  <div class="dt-grid" id="dt-grid"><div class="dt-empty"><span class="spin"></span>Loading daily trends...</div></div>
 
   <!-- OPEN POSITIONS -->
   <div class="sec-hdr">
@@ -379,116 +390,6 @@ function getPipSize(inst){
 }
 
 // ── RENDER SKELETON LOADING CARDS ────────────────────────────────────────────
-function renderSkeletons(){
-  const grid=document.getElementById('sig-grid');
-  grid.innerHTML=INSTRUMENTS.map((inst,i)=>`
-    <div class="scard loading" style="animation-delay:${i*0.05}s">
-      <div class="sc-top">
-        <div><div class="sc-pair">${inst.name}</div><div class="sc-cat">${inst.cat}</div></div>
-        <span class="sc-badge loading">SCANNING</span>
-      </div>
-      <div class="skeleton" style="width:60%;height:24px;margin-bottom:10px"></div>
-      <div class="skeleton" style="width:100%;height:8px"></div>
-      <div class="skeleton" style="width:80%;height:8px"></div>
-      <div class="skeleton" style="width:90%;height:8px"></div>
-    </div>
-  `).join('');
-}
-
-// ── RENDER SIGNAL CARDS ───────────────────────────────────────────────────────
-function renderSignals(signals, account){
-  const grid=document.getElementById('sig-grid');
-  const bal=account?.balance||0;
-  const mar=parseFloat(account?.marginAvailable||0);
-  accountMarginAvail = mar;
-  const active=INSTRUMENTS.filter(i=>signals[i.id]?.signal==='BUY'||signals[i.id]?.signal==='SELL');
-  const waiting=INSTRUMENTS.filter(i=>!active.find(a=>a.id===i.id));
-  const ordered=[...active,...waiting];
-
-  const buys=active.filter(i=>signals[i.id]?.signal==='BUY').length;
-  const sells=active.filter(i=>signals[i.id]?.signal==='SELL').length;
-  document.getElementById('sig-summary').textContent=`${buys} BUY · ${sells} SELL · ${waiting.length} WAIT`;
-  document.getElementById('sig-summary').className=active.length>0?'sec-badge green':'sec-badge gold';
-
-  grid.innerHTML=ordered.map((inst,idx)=>{
-    const s=signals[inst.id]||{signal:'WAIT',reasons:['No data']};
-    const isBuy=s.signal==='BUY', isSell=s.signal==='SELL', isWait=!isBuy&&!isSell;
-    const cc=isBuy?'buy':isSell?'sell':'wait';
-    const conf=s.confidence||0;
-    const confC=conf>70?'h':conf>40?'m':'l';
-    const units=(!isWait&&bal>0)?calcUnits(bal,accountMarginAvail,s.sl_pips,inst.id,s.atr,s.price):0;
-    const ai=s.ai||{};
-    const aiVerdict=ai.verdict||'';
-    const aiClass=aiVerdict.includes('BUY')?'bull':aiVerdict.includes('SELL')?'bear':'neu';
-    const trendDn=s.trend==='BEARISH';
-
-    const levelsHtml=(!isWait&&s.entry)?`
-      <div class="sc-levels">
-        <div class="sc-lv"><div class="scl-lbl e">Entry</div><div class="scl-val">${fmtP(inst.id,s.entry)}</div></div>
-        <div class="sc-lv"><div class="scl-lbl s">SL</div><div class="scl-val">${fmtP(inst.id,s.sl)}</div></div>
-        <div class="sc-lv"><div class="scl-lbl t">TP</div><div class="scl-val">${fmtP(inst.id,s.tp)}</div></div>
-      </div>`:'';
-
-    const aiHtml=ai.summary?`
-      <div class="sc-ai">
-        <div class="sc-ai-hdr">
-          <span class="sc-ai-lbl">GROQ AI</span>
-          <span class="sc-ai-verdict ${aiClass}">${aiVerdict||'&mdash;'}</span>
-        </div>
-        <div class="sc-ai-text">${ai.summary||''}</div>
-        ${ai.key_level&&ai.key_level!=='N/A'?`<div class="sc-ai-level">Key level: ${ai.key_level}</div>`:''}
-        ${ai.warning&&ai.warning!=='N/A'?`<div class="sc-ai-warn">[!] ${ai.warning}</div>`:''}
-      </div>`:'';
-
-    const confHtml=(!isWait)?`
-      <div class="sc-conf">
-        <div class="sc-conf-row"><span>Confidence</span><span>${conf}%</span></div>
-        <div class="sc-conf-bar"><div class="sc-conf-fill ${confC}" style="width:${conf}%"></div></div>
-      </div>`:'';
-
-    const sizeHtml=(!isWait&&units)?`
-      <div class="sc-size">
-        <div class="sc-size-lbl">1% risk size</div>
-        <div class="sc-size-val">${units.toLocaleString()} units</div>
-      </div>`:'';
-
-    const tradeHtml = isBuy && s.entry ? `
-      <button class="sc-trade buy" onclick="openTradeModal('${inst.id}','${inst.name}','BUY',${s.entry},${s.sl},${s.tp},${units})">
-        BUY ${inst.name} &nbsp;&mdash;&nbsp; ${units.toLocaleString()} units
-      </button>` : isSell && s.entry ? `
-      <button class="sc-trade sell" onclick="openTradeModal('${inst.id}','${inst.name}','SELL',${s.entry},${s.sl},${s.tp},${units})">
-        SELL ${inst.name} &nbsp;&mdash;&nbsp; ${units.toLocaleString()} units
-      </button>` : `
-      <button class="sc-trade wait" disabled>
-        WAIT &mdash; No confluence yet
-      </button>`;
-
-    const reason=(s.reasons||[]).slice(0,2).join(' · ')||'Neutral &mdash; wait for setup';
-
-    return `<div class="scard ${cc}" style="animation-delay:${idx*0.04}s">
-      <div class="sc-top">
-        <div><div class="sc-pair">${inst.name}</div><div class="sc-cat">${inst.cat}</div></div>
-        <span class="sc-badge ${cc}">${s.signal==='BUY'?'BUY':s.signal==='SELL'?'SELL':'WAIT'}</span>
-      </div>
-      <div class="sc-price">${fmtP(inst.id,s.price)}</div>
-      ${levelsHtml}
-      <div class="sc-indicators">
-        ${s.rsi?`<span class="sc-ind rsi">RSI ${s.rsi}</span>`:''}
-        ${s.trend?`<span class="sc-ind trend ${trendDn?'dn':''}">${s.trend}</span>`:''}
-        ${s.macd?`<span class="sc-ind macd">MACD</span>`:''}
-        ${s.vol_surge?`<span class="sc-ind vol">VOL</span>`:''}
-        ${s.session?`<span class="sc-ind sess">${s.session}</span>`:''}
-      </div>
-      ${confHtml}
-      ${aiHtml}
-      <div class="sc-reason">${reason}</div>
-      ${sizeHtml}
-      ${tradeHtml}
-    </div>`;
-  }).join('');
-}
-
-// ── RENDER POSITIONS ──────────────────────────────────────────────────────────
 function renderPositions(trades){
   const grid=document.getElementById('pos-grid');
   const count=document.getElementById('pos-count');
@@ -524,6 +425,10 @@ function renderPositions(trades){
 
 // ── ACCOUNT ───────────────────────────────────────────────────────────────────
 function renderAccount(acc, pnl){
+  pnl=pnl||{};
+  const C={GBP:'£',USD:'$',EUR:'€',JPY:'¥'}[acc.currency]||((acc.currency||'')+' ');
+  const M=x=>{x=Number(x)||0;return (x<0?'−':'')+C+fmt(Math.abs(x))};
+  const SM=x=>{x=Number(x)||0;return (x>0?'+':x<0?'−':'')+C+fmt(Math.abs(x))};
   accountBalance = parseFloat(acc.balance||0);
   accountMarginAvail = parseFloat(acc.marginAvailable||0);
   const nav=parseFloat(acc.NAV||acc.nav||0);
@@ -531,20 +436,20 @@ function renderAccount(acc, pnl){
   const mar=parseFloat(acc.marginAvailable||0);
   const mpct=nav>0?mar/nav*100:0;
 
-  document.getElementById('a-bal').textContent='$'+fmt(accountBalance);
-  document.getElementById('a-cur').textContent=acc.currency||'USD';
-  document.getElementById('a-nav').textContent='$'+fmt(nav);
-  document.getElementById('a-upl').textContent='Unrealized: '+(upl>=0?'+':'')+'$'+fmt(upl);
+  document.getElementById('a-bal').textContent=M(accountBalance);
+  document.getElementById('a-cur').textContent=acc.currency||'GBP';
+  document.getElementById('a-nav').textContent=M(nav);
+  document.getElementById('a-upl').textContent='Unrealized: '+SM(upl);
   document.getElementById('a-upl').style.color=upl>=0?'var(--green)':'var(--red)';
-  document.getElementById('nav-bal').textContent='$'+fmt(accountBalance);
+  document.getElementById('nav-bal').textContent=M(accountBalance);
 
   const pe=document.getElementById('a-pnl');
-  pe.textContent=(pnl.total_pnl>=0?'+':'')+'$'+fmt(pnl.total_pnl);
-  pe.className='acc-val '+(pnl.total_pnl>=0?'g':'r');
-  document.getElementById('a-wr').textContent=pnl.trade_count+' trades · '+pnl.win_rate+'% win';
+  pe.textContent=SM(pnl.total_pnl);
+  pe.className='acc-val '+((pnl.total_pnl||0)>0?'g':(pnl.total_pnl||0)<0?'r':'');
+  document.getElementById('a-wr').textContent=(pnl.trade_count||0)+' closed today'+(pnl.trade_count?' · '+(pnl.win_rate||0)+'% win':'');
 
   const me=document.getElementById('a-mar');
-  me.textContent='$'+fmt(mar);
+  me.textContent=M(mar);
   me.className='acc-val '+(mpct<5?'r':mpct<20?'gold':'g');
   document.getElementById('a-marpct').textContent=fmt(mpct,1)+'% of NAV';
   document.getElementById('a-mcard').className='acc-card '+(mpct<5?'r':mpct<20?'gold':'g');
@@ -624,12 +529,41 @@ async function fetchNews(){
   }catch(e){}
 }
 
+// ── DAILY TREND PANEL ─────────────────────────────────────────────────────────
+function nextAlertText(){
+  const n=new Date(), d=new Date(Date.UTC(n.getUTCFullYear(),n.getUTCMonth(),n.getUTCDate(),7,0));
+  if(n>=d) d.setUTCDate(d.getUTCDate()+1);
+  while(d.getUTCDay()===0||d.getUTCDay()===6) d.setUTCDate(d.getUTCDate()+1);
+  return d.toLocaleDateString('en-GB',{weekday:'short',timeZone:'UTC'})+' 07:00 UTC';
+}
+async function fetchDailyTrend(){
+  const grid=document.getElementById('dt-grid'), sum=document.getElementById('dt-summary');
+  try{
+    const r=await fetch(`${API}/api/daily-trend`);
+    const d=await r.json();
+    if(!r.ok||!d.ok) throw new Error(d.detail||('HTTP '+r.status));
+    const m=Object.entries(d.markets||{});
+    const cls=t=>t==='BULLISH'?'up':t==='BEARISH'?'down':'flat';
+    const bulls=m.filter(([,x])=>x.trend==='BULLISH').length, bears=m.filter(([,x])=>x.trend==='BEARISH').length;
+    sum.textContent=`${bulls} BULLISH · ${bears} BEARISH · ${m.length-bulls-bears} FLAT`;
+    sum.className='sec-badge '+(bulls||bears?'green':'gold');
+    grid.innerHTML=m.map(([id,x])=>x.error
+      ? `<div class="dt-card"><div class="dt-name">${x.name}</div><div class="dt-sub">No data</div></div>`
+      : `<div class="dt-card ${cls(x.trend)}"><div class="dt-name">${x.name}${x.flippedFrom?'<span class="dt-flip" title="Flipped on the last daily close">NEW</span>':''}</div>
+          <div class="dt-trend ${cls(x.trend)}">${x.trend==='BULLISH'?'▲ ':x.trend==='BEARISH'?'▼ ':'■ '}${x.trend}</div>
+          <div class="dt-sub">${x.flippedFrom?'was '+x.flippedFrom.toLowerCase():'daily close'}</div></div>`).join('');
+  }catch(e){
+    grid.innerHTML=`<div class="dt-empty">Could not load daily trends: ${String(e.message).replace(/</g,'&lt;')}</div>`;
+    sum.textContent='Unavailable';
+  }
+}
+
 // ── MAIN FETCH ────────────────────────────────────────────────────────────────
 async function fetchAll(){
   const scanDot=document.getElementById('scan-dot');
   const scanLbl=document.getElementById('scan-label');
   scanDot.className='scan-dot scanning';
-  scanLbl.textContent='Scanning H4...';
+  scanLbl.textContent='Refreshing...';
 
   try{
     // Fetch account fast
@@ -652,18 +586,12 @@ async function fetchAll(){
       })));
     }
 
-    // Fetch signals (slower &mdash; includes GROQ AI)
-    scanLbl.textContent='Running GROQ AI...';
-    const sigR=await fetch(`${API}/api/signals`);
-    const sigD=await sigR.json();
-    if(sigD.ok&&accD.ok){
-      renderSignals(sigD.signals, accD.account);
-      document.getElementById('a-scan').textContent=new Date().toUTCString().split(' ')[4];
-    }
+    await fetchDailyTrend();
+    document.getElementById('a-scan').textContent=nextAlertText();
 
     scanDot.className='scan-dot done';
-    scanLbl.textContent='Scan complete';
-    setTimeout(()=>{scanDot.className='scan-dot';scanLbl.textContent='Next scan in 5min';},3000);
+    scanLbl.textContent='Updated';
+    setTimeout(()=>{scanDot.className='scan-dot';scanLbl.textContent='Next refresh in 5min';},3000);
 
   }catch(e){
     scanDot.className='scan-dot';
@@ -673,7 +601,6 @@ async function fetchAll(){
 }
 
 // ── STARTUP ───────────────────────────────────────────────────────────────────
-renderSkeletons();
 fetchNews();
 fetchAll();
 setInterval(fetchAll, 300000); // 5 minutes
