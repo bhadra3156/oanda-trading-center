@@ -23,7 +23,9 @@ class OandaClient:
         self.environment = os.getenv("OANDA_ENVIRONMENT", "live")
         if not self.api_key or not self.account_id:
             raise ValueError("Set OANDA_API_KEY and OANDA_ACCOUNT_ID in .env")
-        self.client = API(access_token=self.api_key, environment=self.environment)
+        # A timeout stops one slow OANDA call from hanging the whole server.
+        self.client = API(access_token=self.api_key, environment=self.environment,
+                          request_params={"timeout": 15})
         logger.info(f"Oanda connected [{self.environment.upper()}]")
 
     # ── ACCOUNT ───────────────────────────────────────────────────────────────
@@ -154,6 +156,34 @@ class OandaClient:
                 "time":   p.get("time"),
             }
         return {}
+
+    def get_live_prices(self, instruments_list):
+        """Prices for many instruments in ONE OANDA call (was one call each)."""
+        insts = [i for i in dict.fromkeys(instruments_list) if i]
+        if not insts:
+            return {}
+        r = pricing.PricingInfo(
+            accountID=self.account_id,
+            params={"instruments": ",".join(insts)}
+        )
+        self.client.request(r)
+        out = {}
+        for p in r.response.get("prices", []):
+            try:
+                bid = float(p["bids"][0]["price"])
+                ask = float(p["asks"][0]["price"])
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            out[p.get("instrument")] = {
+                "instrument": p.get("instrument"),
+                "bid":    bid,
+                "ask":    ask,
+                "mid":    round((bid + ask) / 2, 6),
+                "spread": round(ask - bid, 6),
+                "time":   p.get("time"),
+                "tradeable": p.get("tradeable", True),
+            }
+        return out
 
     # ── CANDLES ───────────────────────────────────────────────────────────────
     def get_candles(self, instrument, granularity="H4", count=200):

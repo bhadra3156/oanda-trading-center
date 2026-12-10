@@ -191,6 +191,16 @@ tr:hover td{background:rgba(255,255,255,0.015)}
   .mobile-nav{display:flex}
   body{padding-bottom:60px}
 }
+
+/* load errors + status (added: failures used to leave the spinner running forever) */
+.err-card{background:var(--bg2);border:1px solid rgba(248,81,73,0.35);border-radius:12px;padding:1.25rem 1.5rem;display:flex;flex-direction:column;gap:10px;align-items:flex-start}
+.err-title{font-weight:700;color:var(--red);font-size:14px}
+.err-msg{font-family:var(--mono);font-size:12px;color:var(--muted2);word-break:break-word}
+.err-fix{font-size:12.5px;line-height:1.6;color:var(--text);background:var(--bg3);border-radius:8px;padding:10px 12px}
+.err-fix code{font-family:var(--mono);font-size:11.5px;color:var(--gold)}
+.load-status{display:none;font-family:var(--mono);font-size:11px;color:var(--gold);background:var(--ydim);border:1px solid rgba(210,153,34,0.25);border-radius:8px;padding:7px 12px;margin-bottom:1rem}
+.pos-risk-marker{position:absolute;top:-4px;width:3px;height:14px;margin-left:-1px;background:var(--text);border-radius:2px;box-shadow:0 0 6px rgba(255,255,255,0.4)}
+.pos-warn{font-size:12px;color:var(--red);background:var(--rdim);border:1px solid rgba(248,81,73,0.25);border-radius:7px;padding:7px 10px;margin-bottom:1rem}
 </style>
 </head>
 <body>
@@ -207,7 +217,7 @@ tr:hover td{background:rgba(255,255,255,0.015)}
   <div class="nav-right">
     <div class="nav-bal">Balance: <span id="nav-bal">&mdash;</span></div>
     <div class="env-badge">LIVE</div>
-    <button class="rbtn" onclick="loadAll()">Refresh</button>
+    <button class="rbtn" onclick="loadAll(true)">Refresh</button>
   </div>
 </nav>
 <!-- MARKET PULSE STRIP -->
@@ -262,7 +272,7 @@ tr:hover td{background:rgba(255,255,255,0.015)}
     <div class="sec-actions">
       <button class="action-btn danger" onclick="confirmCloseAll()">Close All</button>
       <button class="action-btn info" id="send-otm" onclick="sendToMachine()" title="Copies your open trades, closed trades and balance so the Trading Machine can import them. Read-only: nothing is traded.">Send to Trading Machine</button>
-      <button class="action-btn info" onclick="loadAll()">Refresh</button>
+      <button class="action-btn info" onclick="loadAll(true)">Refresh</button>
     </div>
   </div>
   <div class="pos-cards" id="pos-cards">
@@ -365,110 +375,167 @@ tr:hover td{background:rgba(255,255,255,0.015)}
 
 <script src="trade-key.js"></script>
 <script>
+// ════════════════════════════════════════════════════════════════════════════
+// POSITIONS PAGE
+// One refresh = account + open trades + history + ONE batched prices call,
+// all in parallel, each with a timeout. Any failure is shown on the page
+// (it used to leave "Loading positions..." spinning forever).
+// ════════════════════════════════════════════════════════════════════════════
 let CUR = '£'; // account currency symbol, set from the account on each refresh
 const CURSYM = {GBP:'£',USD:'$',EUR:'€',JPY:'¥',CHF:'CHF ',AUD:'A$',CAD:'C$'};
 const API = window.location.hostname==='localhost'||window.location.hostname==='127.0.0.1'
   ? 'http://localhost:8000'
   : 'https://oanda-trading-center.onrender.com';
 
-// ── STATE ─────────────────────────────────────────────────────────────────────
-let pendingTradeId   = null;
-let pendingInstName  = '';
-let pendingTotalUnits = 0;
-let pendingPnl       = 0;
-let pendingDir       = '';
-let closePct         = 100;
-let allTrades        = [];
+const REFRESH_MS   = 30000;
+const DXY_PAIRS    = ['EUR_USD','USD_JPY','GBP_USD','USD_CAD','USD_SEK','USD_CHF'];
+const PULSE_INSTS  = ['XAU_USD','WTICO_USD','SPX500_USD','GBP_JPY'];
 
-function fmt(n,d=2){return Number(n).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d})}
+// ── STATE ─────────────────────────────────────────────────────────────────────
+let pendingTradeId    = null;
+let pendingInstName   = '';
+let pendingTotalUnits = 0;
+let pendingPnl        = 0;
+let pendingDir        = '';
+let closePct          = 100;
+let allTrades         = [];
+let balance           = 0;
+let loading           = false;
+let everLoaded        = false;   // true once open trades have rendered at least once
+let lastOkAt          = null;
+let lastErrShown      = '';
+const pulseFirst      = {};      // first price seen this visit, for the % change
+
+// ── HELPERS ───────────────────────────────────────────────────────────────────
+function fmt(n,d=2){const x=Number(n);return (isFinite(x)?x:0).toLocaleString('en-GB',{minimumFractionDigits:d,maximumFractionDigits:d})}
+function money(n){const x=Number(n)||0;return (x<0?'−':'')+CUR+fmt(Math.abs(x))}
+function sMoney(n){const x=Number(n)||0;return (x>0?'+':x<0?'−':'')+CUR+fmt(Math.abs(x))}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function unitsTxt(u){return Number(u).toLocaleString('en-GB',{maximumFractionDigits:2})}
 
 function fmtP(inst,p){
-  if(p==null)return '—';p=Number(p);
+  if(p==null||p===''||!isFinite(Number(p)))return '—';p=Number(p);inst=inst||'';
   if(inst.includes('JPY'))return p.toFixed(3);
-  if(inst.includes('XAU')||inst.includes('WTICO'))return p.toFixed(2);
-  if(inst.includes('XAG')||inst.includes('NATGAS')||inst.includes('CORN')||inst.includes('SUGAR')||inst.includes('WHEAT')||inst.includes('SOYBN'))return p.toFixed(4);
-  if(inst.includes('XPD'))return p.toFixed(2);
-  if(inst.includes('SPX')||inst.includes('NAS')||inst.includes('UK1')||inst.includes('DE3'))return p.toFixed(1);
+  if(inst.includes('XAU')||inst.includes('WTICO')||inst.includes('BCO'))return p.toFixed(2);
+  if(inst.includes('XAG')||inst.includes('NATGAS')||inst.includes('CORN')||inst.includes('WHEAT')||inst.includes('SOYBN'))return p.toFixed(4);
+  if(inst.includes('SUGAR'))return p.toFixed(5);
+  if(inst.includes('XPD')||inst.includes('XPT'))return p.toFixed(2);
+  if(inst.includes('SPX')||inst.includes('NAS')||inst.includes('UK1')||inst.includes('DE3')||inst.includes('DE4'))return p.toFixed(1);
   return p.toFixed(5);
 }
 
+// fetch with a timeout that works in every browser, and real error messages
+async function api(path, opts={}, timeoutMs=20000){
+  const ctl = new AbortController();
+  const timer = setTimeout(()=>ctl.abort(), timeoutMs);
+  let r;
+  try{ r = await fetch(API+path, Object.assign({}, opts, {signal: ctl.signal})); }
+  catch(e){
+    const err = new Error(e.name==='AbortError' ? 'The server did not answer within '+Math.round(timeoutMs/1000)+'s' : 'Cannot reach the server ('+e.message+')');
+    err.network = true; throw err;
+  }
+  finally{ clearTimeout(timer); }
+  let d = null;
+  try{ d = await r.json(); }catch(e){}
+  if(!r.ok || !d || d.ok===false){
+    let msg = d && (d.detail || d.error || d.message);
+    if(msg && typeof msg!=='string') msg = JSON.stringify(msg);
+    const err = new Error(msg || ('HTTP '+r.status)); err.status = r.status; throw err;
+  }
+  return d;
+}
+
+// Render's free tier sleeps; the first request after a sleep can take ~1 min.
+async function apiWake(path, opts){
+  try{ return await api(path, opts, 20000); }
+  catch(e){
+    if(!e.network) throw e;
+    setLoadingMsg('Waking the server (free hosting sleeps when idle, this can take up to a minute)...');
+    return await api(path, opts, 70000);
+  }
+}
+
+function setLoadingMsg(msg){
+  if(everLoaded) return;
+  const c=document.getElementById('pos-cards');
+  if(c) c.innerHTML='<div class="empty"><span class="spin"></span>'+esc(msg)+'</div>';
+}
+
+function errorBox(title, msg){
+  const auth = /token|authori[sz]ation|401|403/i.test(msg);
+  return `<div class="err-card">
+    <div class="err-title">${esc(title)}</div>
+    <div class="err-msg">${esc(msg)}</div>
+    ${auth?`<div class="err-fix"><b>How to fix:</b> sign in to OANDA → <i>Manage API Access</i> → generate a new token for the live account.
+      Then in Render open the <b>oanda-trading-center</b> service → <i>Environment</i> → replace <code>OANDA_API_KEY</code> (check <code>OANDA_ACCOUNT_ID</code> is
+      <code>001-004-10547965-001</code> and <code>OANDA_ENVIRONMENT</code> is <code>live</code>) → Save. Render restarts by itself.
+      Your open trades are not affected: their stop loss and take profit orders live on OANDA's servers.</div>`:''}
+    <button class="action-btn info" type="button" onclick="loadAll(true)">Try again</button>
+  </div>`;
+}
+
 // ── PARTIAL CLOSE LOGIC ───────────────────────────────────────────────────────
+function unitsFor(pct){ return pct===100 ? pendingTotalUnits : Math.max(1, Math.floor(pendingTotalUnits*pct/100)); }
+
 function setClosePct(pct){
   closePct = pct;
-
-  // Update button active states
   document.querySelectorAll('.partial-btn').forEach(b => b.classList.remove('active'));
   const map = {25:'p25',50:'p50',75:'p75',100:'p100'};
   document.querySelector('.partial-btn.'+map[pct])?.classList.add('active');
 
-  // Calculate values
-  const unitsToClose   = pct === 100 ? pendingTotalUnits : Math.max(1, Math.floor(pendingTotalUnits * pct / 100));
+  const unitsToClose   = unitsFor(pct);
   const unitsRemaining = pendingTotalUnits - unitsToClose;
-  const estPnl         = pendingPnl * pct / 100;
+  const estPnl         = pendingPnl * unitsToClose / (pendingTotalUnits || 1);
 
-  // Update display
-  document.getElementById('mc-units').textContent     = unitsToClose.toLocaleString() + ' units';
-  document.getElementById('mc-remaining').textContent = unitsRemaining.toLocaleString() + ' units';
+  document.getElementById('mc-units').textContent     = unitsTxt(unitsToClose) + ' units';
+  document.getElementById('mc-remaining').textContent = unitsTxt(unitsRemaining) + ' units';
 
   const pnlEl = document.getElementById('mc-est-pnl');
-  pnlEl.textContent   = (estPnl >= 0 ? '+' : '') + '$' + Math.abs(estPnl).toFixed(2);
-  pnlEl.style.color   = estPnl >= 0 ? 'var(--green)' : 'var(--red)';
+  pnlEl.textContent = sMoney(estPnl);              // was "$" and dropped the minus sign on losses
+  pnlEl.style.color = estPnl >= 0 ? 'var(--green)' : 'var(--red)';
 
-  // Progress bar — colour by severity
   const bar = document.getElementById('mc-bar');
   bar.style.width      = pct + '%';
   bar.style.background = pct === 25 ? 'var(--green)' : pct === 50 ? 'var(--gold)' : pct === 75 ? '#e07b39' : 'var(--red)';
 
-  // Confirm button
   const btn = document.getElementById('mc-confirm');
-  if(pct === 100){
+  const warn = document.getElementById('mc-warn');
+  if(pct === 100 || unitsRemaining <= 0){
     btn.textContent = 'Close Full Position';
     btn.className   = 'modal-confirm-btn';
-  } else {
-    btn.textContent = `Close ${pct}% — ${unitsToClose.toLocaleString()} units`;
-    btn.className   = 'modal-confirm-btn partial';
-  }
-
-  // Warning text
-  const warn = document.getElementById('mc-warn');
-  if(pct === 100){
     warn.textContent = '[!] This will fully close your position at current market price.';
   } else {
-    warn.textContent = `[!] This will close ${pct}% (${unitsToClose.toLocaleString()} units). ${unitsRemaining.toLocaleString()} units will remain open.`;
+    btn.textContent = `Close ${pct}% — ${unitsTxt(unitsToClose)} units`;
+    btn.className   = 'modal-confirm-btn partial';
+    warn.textContent = `[!] This will close ${pct}% (${unitsTxt(unitsToClose)} units). ${unitsTxt(unitsRemaining)} units will remain open.`;
   }
 }
 
 // ── OPEN CLOSE MODAL ──────────────────────────────────────────────────────────
-function confirmClose(tradeId, instName, pnl, units, dir){
-  pendingTradeId    = tradeId;
-  pendingInstName   = instName;
+function confirmClose(tradeId){
+  const t = allTrades.find(x => String(x.id) === String(tradeId));
+  if(!t){ showToast('error','That trade is no longer open. Refreshing...'); loadAll(true); return; }
+  const units = Math.abs(parseFloat(t.currentUnits||0));
+  const pnl   = parseFloat(t.unrealizedPL||0);
+  const dir   = parseFloat(t.currentUnits||0) > 0 ? 'LONG' : 'SHORT';
+  pendingTradeId    = t.id;
+  pendingInstName   = (t.instrument||'').replace('_','/');
   pendingTotalUnits = units;
   pendingPnl        = pnl;
   pendingDir        = dir;
   closePct          = 100;
 
-  document.getElementById('mc-title').textContent = `Close ${instName}`;
-
-  const isLong = dir === 'LONG';
+  document.getElementById('mc-title').textContent = `Close ${pendingInstName}`;
   document.getElementById('mc-info').innerHTML = `
-    <div class="modal-info-row">
-      <span class="modal-info-lbl">Instrument</span>
-      <span class="modal-info-val" style="color:var(--gold)">${instName}</span>
-    </div>
-    <div class="modal-info-row">
-      <span class="modal-info-lbl">Direction</span>
-      <span class="modal-info-val" style="color:${isLong?'var(--green)':'var(--red)'}">${dir}</span>
-    </div>
-    <div class="modal-info-row">
-      <span class="modal-info-lbl">Total Position Size</span>
-      <span class="modal-info-val">${Number(units).toLocaleString()} units</span>
-    </div>
-    <div class="modal-info-row">
-      <span class="modal-info-lbl">Current P&amp;L</span>
-      <span class="modal-info-val" style="color:${pnl>=0?'var(--green)':'var(--red)'}">${pnl>=0?'+':''}${CUR}${fmt(pnl)}</span>
-    </div>`;
+    <div class="modal-info-row"><span class="modal-info-lbl">Instrument</span>
+      <span class="modal-info-val" style="color:var(--gold)">${esc(pendingInstName)}</span></div>
+    <div class="modal-info-row"><span class="modal-info-lbl">Direction</span>
+      <span class="modal-info-val" style="color:${dir==='LONG'?'var(--green)':'var(--red)'}">${dir}</span></div>
+    <div class="modal-info-row"><span class="modal-info-lbl">Total Position Size</span>
+      <span class="modal-info-val">${unitsTxt(units)} units</span></div>
+    <div class="modal-info-row"><span class="modal-info-lbl">Current P&amp;L</span>
+      <span class="modal-info-val" style="color:${pnl>=0?'var(--green)':'var(--red)'}">${sMoney(pnl)}</span></div>`;
 
-  // Reset to 100%
   setClosePct(100);
   document.getElementById('modal-close').classList.add('show');
 }
@@ -480,29 +547,20 @@ async function executeClose(){
   const origText = btn.textContent;
   btn.innerHTML = '<span class="spin"></span>Closing...';
   btn.disabled  = true;
-
+  const pct = closePct, toClose = unitsFor(pct), full = pct===100 || toClose>=pendingTotalUnits;
   try{
-    const unitsToClose = closePct === 100 ? null : Math.max(1, Math.floor(pendingTotalUnits * closePct / 100));
-
-    const r = await fetch(`${API}/api/close-trade`, {
+    await api('/api/close-trade', {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({trade_id: pendingTradeId, units: unitsToClose})
-    });
-    const d = await r.json();
+      body: JSON.stringify({trade_id: pendingTradeId, units: full ? null : toClose})
+    }, 30000);
     closeModal('modal-close');
-
-    if(d.ok){
-      const msg = closePct === 100
-        ? `${pendingInstName} fully closed`
-        : `${pendingInstName} ${closePct}% closed — ${(pendingTotalUnits - Math.floor(pendingTotalUnits*closePct/100)).toLocaleString()} units remain`;
-      showToast('success', '[OK] ' + msg);
-      setTimeout(loadAll, 1500);
-    } else {
-      showToast('error', '[ERR] Close failed: ' + (d.detail || 'Unknown error'));
-    }
+    showToast('success', full ? `${pendingInstName} fully closed`
+      : `${pendingInstName} ${pct}% closed — ${unitsTxt(pendingTotalUnits - toClose)} units remain`);
+    pendingTradeId = null;
+    setTimeout(()=>loadAll(true), 1200);
   } catch(e){
     closeModal('modal-close');
-    showToast('error', '[ERR] ' + e.message);
+    showToast('error', 'Close failed: ' + e.message);
   } finally {
     btn.textContent = origText;
     btn.disabled    = false;
@@ -511,65 +569,55 @@ async function executeClose(){
 
 // ── CLOSE ALL ─────────────────────────────────────────────────────────────────
 function confirmCloseAll(){
+  if(!allTrades.length){ showToast('info','There are no open positions to close.'); return; }
   document.getElementById('modal-closeall').classList.add('show');
 }
 
 async function executeCloseAll(){
   closeModal('modal-closeall');
-  showToast('info', 'Closing all positions...');
-  for(const t of allTrades){
+  const list = allTrades.slice();
+  showToast('info', `Closing ${list.length} position${list.length===1?'':'s'}...`, 60000);
+  const failed = [];
+  for(const t of list){
     try{
-      await fetch(`${API}/api/close-trade`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trade_id:t.id})});
-    }catch(e){}
+      await api('/api/close-trade',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({trade_id:t.id})}, 30000);
+    }catch(e){ failed.push((t.instrument||'').replace('_','/')+': '+e.message); }
   }
-  showToast('success','[OK] All positions closed');
-  setTimeout(loadAll,2000);
+  // It used to say "All positions closed" even when every close had failed.
+  if(!failed.length) showToast('success', `All ${list.length} positions closed`);
+  else if(failed.length===list.length) showToast('error', 'Nothing was closed. '+failed[0], 10000);
+  else showToast('error', `${list.length-failed.length} closed, ${failed.length} failed. ${failed[0]}`, 10000);
+  setTimeout(()=>loadAll(true), 1500);
 }
 
 function closeModal(id){document.getElementById(id).classList.remove('show')}
 
-function showToast(type,msg){
+let toastTimer = null;
+function showToast(type,msg,ms){
   const t=document.getElementById('toast');
+  document.getElementById('toast-icon').textContent = type==='error' ? '[ERR]' : type==='info' ? '[..]' : '[OK]';
   document.getElementById('toast-msg').textContent=msg;
   t.className=`toast ${type} show`;
-  setTimeout(()=>t.classList.remove('show'),5000);
+  clearTimeout(toastTimer);   // an older toast's timer no longer hides a newer toast
+  toastTimer = setTimeout(()=>t.classList.remove('show'), ms || 5000);
 }
 
 // ── RENDER POSITIONS ──────────────────────────────────────────────────────────
-async function fetchCurrentPrice(tradeId,inst,entry){
-  try{
-    const r=await fetch(`${API}/api/prices`,{signal:AbortSignal.timeout(5000)});
-    const d=await r.json();
-    if(!d.ok)return;
-    const p=d.prices[inst];
-    if(!p)return;
-    const mid=(p.bid+p.ask)/2;
-    const el=document.getElementById(`cur-${tradeId}`);
-    const distEl=document.getElementById(`curdist-${tradeId}`);
-    if(el)el.textContent=fmtP(inst,mid);
-    const dist=mid-entry;
-    if(distEl){
-      distEl.textContent=(dist>=0?'+':'')+fmtP(inst,Math.abs(dist))+' from entry';
-      distEl.style.color=dist>=0?'var(--green)':'var(--red)';
-    }
-  }catch(e){}
-}
-
-function renderPositions(trades){
+function renderPositions(trades, prices){
   const container=document.getElementById('pos-cards');
   const uplEl=document.getElementById('a-upl2');
   const posEl=document.getElementById('a-pos');
 
   if(!trades||trades.length===0){
     container.innerHTML='<div class="empty">No open positions.<br><a href="calculator.html" style="color:var(--blue);text-decoration:none">Go to Calculator to find a setup</a></div>';
-    if(uplEl)uplEl.textContent=CUR+'0.00';
+    if(uplEl){uplEl.textContent=money(0);uplEl.className='acc-val';}
     if(posEl)posEl.textContent='0 positions';
     return;
   }
 
   const totalUpl=trades.reduce((s,t)=>s+parseFloat(t.unrealizedPL||0),0);
-  if(uplEl){uplEl.textContent=(totalUpl>=0?'+':'')+CUR+fmt(totalUpl);uplEl.className='acc-val '+(totalUpl>=0?'g':'r');}
-  if(posEl)posEl.textContent=trades.length+' positions';
+  if(uplEl){uplEl.textContent=sMoney(totalUpl);uplEl.className='acc-val '+(totalUpl>=0?'g':'r');}
+  if(posEl)posEl.textContent=trades.length+' position'+(trades.length===1?'':'s');
 
   container.innerHTML=trades.map((t,idx)=>{
     const pnl=parseFloat(t.unrealizedPL||0);
@@ -581,29 +629,47 @@ function renderPositions(trades){
     const instDisp=inst.replace('_','/');
     const isLong=parseFloat(t.currentUnits||0)>0;
     const dir=isLong?'LONG':'SHORT';
-    const isCrit=pnl<-50;
+    const sg=isLong?1:-1;
+
+    const q=prices&&prices[inst];
+    const cur=q ? (q.mid!=null?Number(q.mid):(Number(q.bid)+Number(q.ask))/2) : null;
+    const move=cur!=null&&entry ? (cur-entry)*sg : null;   // + = in your favour
+
+    // % of account balance (was P&L in GBP ÷ notional in USD, which mixes currencies)
+    const pnlPct=balance>0?(pnl/balance*100):null;
+    const isCrit=balance>0 ? pnl <= -balance*0.01 : pnl < -50;   // losing more than 1R (1% of balance)
     const cardClass=isCrit?'critical':pnl>0?'winning':'losing';
-    const progressPct=Math.min(100,Math.abs(pnl)/(entry*units*0.05)*100);
+
     const slDist=sl&&entry?Math.abs(entry-sl):0;
     const tpDist=tp&&entry?Math.abs(tp-entry):0;
     const rr=slDist>0&&tpDist>0?(tpDist/slDist).toFixed(1):'—';
-    const pnlPct=entry>0?(pnl/(entry*units)*100).toFixed(2):0;
+
+    // Top bar: how far toward TP (green) or SL (red) price has travelled
+    let progressPct=0, progressCol='var(--muted)';
+    if(move!=null){
+      if(move>=0&&tpDist){progressPct=Math.min(100,move/tpDist*100);progressCol='var(--green)';}
+      else if(move<0&&slDist){progressPct=Math.min(100,-move/slDist*100);progressCol='var(--red)';}
+    }
+    // Marker on the SL ── entry ── TP track
+    let markerLeft=null;
+    if(cur!=null&&sl&&tp&&tp!==sl){ markerLeft=Math.max(0,Math.min(100,(cur-sl)/(tp-sl)*100)); }
+    const rNow = move!=null&&slDist ? move/slDist : null;
 
     return `
     <div class="pos-card ${cardClass}" style="animation-delay:${idx*0.08}s">
-      <div class="pos-progress"><div class="pos-progress-fill" style="width:${progressPct}%;background:${pnl>=0?'var(--green)':'var(--red)'}"></div></div>
+      <div class="pos-progress"><div class="pos-progress-fill" style="width:${progressPct}%;background:${progressCol}"></div></div>
       <div class="pos-body">
         <div class="pos-row1">
           <div class="pos-left">
             <div class="pos-icon ${isLong?'long':'short'}">${isLong?'LONG':'SHORT'}</div>
             <div>
-              <div class="pos-inst">${instDisp}</div>
-              <div class="pos-meta">ID: ${t.id} &middot; ${units.toLocaleString()} units &middot; ${dir}</div>
+              <div class="pos-inst">${esc(instDisp)}</div>
+              <div class="pos-meta">ID: ${esc(t.id)} &middot; ${unitsTxt(units)} units &middot; ${dir}${rNow!=null?` &middot; ${rNow>=0?'+':''}${rNow.toFixed(2)}R`:''}</div>
             </div>
           </div>
           <div class="pos-right">
-            <div class="pos-pnl ${pnl>=0?'pos':'neg'}">${pnl>=0?'+':''}${CUR}${fmt(pnl)}</div>
-            <div class="pos-pnl-pct" style="color:${pnl>=0?'var(--green)':'var(--red)'}">${pnl>=0?'+':''}${pnlPct}%</div>
+            <div class="pos-pnl ${pnl>=0?'pos':'neg'}">${sMoney(pnl)}</div>
+            <div class="pos-pnl-pct" style="color:${pnl>=0?'var(--green)':'var(--red)'}">${pnlPct==null?'—':(pnlPct>=0?'+':'')+pnlPct.toFixed(2)+'% of balance'}</div>
           </div>
         </div>
 
@@ -615,18 +681,18 @@ function renderPositions(trades){
           </div>
           <div>
             <div class="pos-lv-lbl cur">Current</div>
-            <div class="pos-lv-val" id="cur-${t.id}">—</div>
-            <div class="pos-lv-dist" id="curdist-${t.id}">Fetching...</div>
+            <div class="pos-lv-val">${cur!=null?fmtP(inst,cur):'—'}</div>
+            <div class="pos-lv-dist" style="color:${move==null?'var(--muted)':move>=0?'var(--green)':'var(--red)'}">${move==null?(q===undefined&&prices?'No live price':'—'):(move>=0?'+':'−')+fmtP(inst,Math.abs(move))+(move>=0?' in favour':' against')}</div>
           </div>
           <div>
             <div class="pos-lv-lbl sl">Stop Loss</div>
             <div class="pos-lv-val" style="color:var(--red)">${sl?fmtP(inst,sl):'Not set'}</div>
-            <div class="pos-lv-dist">${slDist?fmtP(inst,slDist)+' away':'—'}</div>
+            <div class="pos-lv-dist">${cur!=null&&sl?fmtP(inst,Math.abs(cur-sl))+' away':slDist?fmtP(inst,slDist)+' from entry':'—'}</div>
           </div>
           <div>
             <div class="pos-lv-lbl tp">Take Profit</div>
             <div class="pos-lv-val" style="color:var(--green)">${tp?fmtP(inst,tp):'Not set'}</div>
-            <div class="pos-lv-dist">${tpDist?fmtP(inst,tpDist)+' away':'—'}</div>
+            <div class="pos-lv-dist">${cur!=null&&tp?fmtP(inst,Math.abs(tp-cur))+' away':tpDist?fmtP(inst,tpDist)+' from entry':'—'}</div>
           </div>
         </div>
 
@@ -639,28 +705,20 @@ function renderPositions(trades){
           </div>
           <div class="pos-risk-track">
             <div class="pos-risk-fill"></div>
+            ${markerLeft!=null?`<div class="pos-risk-marker" style="left:${markerLeft}%" title="Current price ${fmtP(inst,cur)}"></div>`:''}
           </div>
         </div>
+        ${!sl?'<div class="pos-warn">No stop loss on this trade. Set one in OANDA now.</div>':''}
 
         <div class="pos-actions">
-          <button class="pos-action close-full" onclick="confirmClose('${t.id}','${instDisp}',${pnl},${units},'${dir}')">
-            Close Position
-          </button>
-          <button class="pos-action breakeven" onclick="showToast('info','Breakeven: move SL to ${fmtP(inst,entry)} in Oanda directly')">
-            Move to Breakeven
-          </button>
-          <button class="pos-action secondary" onclick="window.location.href='calculator.html'">
-            Recalculate
-          </button>
-          <button class="pos-action goto-calc" onclick="window.location.href='calculator.html'">
-            Calculator
-          </button>
+          <button class="pos-action close-full" type="button" onclick="confirmClose('${esc(t.id)}')">Close Position</button>
+          <button class="pos-action breakeven" type="button" onclick="showToast('info','Breakeven: move the stop to ${fmtP(inst,entry)} in OANDA',8000)">Move to Breakeven</button>
+          <button class="pos-action secondary" type="button" onclick="window.location.href='calculator.html'">Recalculate</button>
+          <button class="pos-action goto-calc" type="button" onclick="window.location.href='calculator.html'">Calculator</button>
         </div>
       </div>
     </div>`;
   }).join('');
-
-  trades.forEach(t=>fetchCurrentPrice(t.id,t.instrument,parseFloat(t.price||0)));
 }
 
 function renderHistory(trades){
@@ -671,83 +729,134 @@ function renderHistory(trades){
     count.textContent='0 trades';
     return;
   }
+  trades=trades.slice().sort((a,b)=>Date.parse(b.closeTime||0)-Date.parse(a.closeTime||0));
   count.textContent=trades.length+' closed trades';
   tbody.innerHTML=trades.map(t=>{
-    const pnl=parseFloat(t.realizedPL||0);
-    const units=Math.abs(parseFloat(t.currentUnits||t.initialUnits||0));
-    const isLong=parseFloat(t.initialUnits||1)>0;
-    const inst=(t.instrument||'').replace('_','/');
-    const closeTime=t.closeTime?(new Date(t.closeTime).toLocaleString()):'—';
-    const outcome=pnl>0?'WIN':pnl<0?'LOSS':'OPEN';
+    const pnl=parseFloat(t.realizedPL||0)+parseFloat(t.financing||0);
+    const init=parseFloat(t.initialUnits||0);           // closed trades have currentUnits "0"
+    const units=Math.abs(init);
+    const isLong=init>0;
+    const instRaw=t.instrument||'';
+    const closeTime=t.closeTime?(new Date(t.closeTime).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})):'—';
+    const outcome=pnl>0?'WIN':pnl<0?'LOSS':'BE';
     return `<tr>
       <td style="color:var(--muted)">${closeTime}</td>
-      <td class="td-inst">${inst}</td>
+      <td class="td-inst">${esc(instRaw.replace('_','/'))}</td>
       <td><span class="td-dir ${isLong?'long':'short'}">${isLong?'LONG':'SHORT'}</span></td>
-      <td>${units.toLocaleString()}</td>
-      <td>${t.price||'—'}</td>
-      <td>${t.averageClosePrice||'—'}</td>
-      <td class="${pnl>=0?'td-pnl-pos':'td-pnl-neg'}">${pnl>=0?'+':''}${CUR}${fmt(pnl)}</td>
-      <td><span class="td-outcome ${outcome.toLowerCase()}">${outcome}</span></td>
+      <td>${unitsTxt(units)}</td>
+      <td>${fmtP(instRaw,t.price)}</td>
+      <td>${fmtP(instRaw,t.averageClosePrice)}</td>
+      <td class="${pnl>=0?'td-pnl-pos':'td-pnl-neg'}">${sMoney(pnl)}</td>
+      <td><span class="td-outcome ${outcome==='BE'?'open':outcome.toLowerCase()}">${outcome}</span></td>
     </tr>`;
   }).join('');
 }
 
+function renderAccount(accD){
+  const acc=accD.account||{},pnl=accD.pnl||{};
+  CUR=CURSYM[acc.currency]||((acc.currency||'')+' ');
+  const bal=parseFloat(acc.balance||0),nav=parseFloat(acc.NAV||0);
+  balance=bal;
+  const upl=parseFloat(acc.unrealizedPL||0),mar=parseFloat(acc.marginAvailable||0);
+  const mpct=nav>0?mar/nav*100:0;
+  document.getElementById('a-bal').textContent=money(bal);
+  document.getElementById('a-cur').textContent=acc.currency||'GBP';
+  document.getElementById('nav-bal').textContent=money(bal);
+  document.getElementById('a-nav').textContent=money(nav);
+  const ue=document.getElementById('a-upl');
+  ue.textContent='Unrealized: '+sMoney(upl);
+  ue.style.color=upl>=0?'var(--green)':'var(--red)';
+  const me=document.getElementById('a-mar');
+  me.textContent=money(mar);
+  me.className='acc-val '+(mpct<5?'r':mpct<20?'gold':'g');
+  document.getElementById('a-mpct').textContent=fmt(mpct,1)+'% of NAV';
+  document.getElementById('a-mcard').className='acc-card '+(mpct<5?'warn':mpct<20?'gold':'g');
+  const today=Number(pnl.total_pnl)||0;
+  const pe=document.getElementById('a-pnl');
+  pe.textContent=sMoney(today);
+  pe.className='acc-val '+(today>0?'g':today<0?'r':'');
+  document.getElementById('a-wr').textContent=(pnl.trade_count||0)+' closed today'+(pnl.daily_lockout?' · DAILY LOCKOUT':pnl.daily_warning?' · daily limit warning':'');
+}
+
+function markAccountError(){
+  ['a-bal','a-nav','a-mar','a-pnl'].forEach(id=>{const e=document.getElementById(id); if(e&&e.textContent.trim()==='—') e.className='acc-val';});
+  const s=document.getElementById('a-upl'); if(s&&!lastOkAt) s.textContent='Unavailable';
+}
+
 // ── LOAD ALL ──────────────────────────────────────────────────────────────────
-async function loadAll(){
+async function loadAll(manual){
+  if(loading) return;          // a slow refresh no longer stacks up behind the 30s timer
+  loading = true;
   try{
-    const [accR,trR,histR]=await Promise.all([
-      fetch(`${API}/api/account`,{signal:AbortSignal.timeout(10000)}),
-      fetch(`${API}/api/trades`,{signal:AbortSignal.timeout(10000)}),
-      fetch(`${API}/api/history?count=50`,{signal:AbortSignal.timeout(10000)}).catch(()=>null),
+    const [accR, trR, histR] = await Promise.allSettled([
+      apiWake('/api/account'),
+      apiWake('/api/trades'),
+      apiWake('/api/history?count=50'),
     ]);
-    const accD=await accR.json();
-    const trD=await trR.json();
+    const trades = trR.status==='fulfilled' ? (trR.value.trades||[]) : null;
 
-    if(accD.ok){
-      const acc=accD.account,pnl=accD.pnl||{};
-      CUR=CURSYM[acc.currency]||((acc.currency||'')+' ');
-      const bal=parseFloat(acc.balance||0),nav=parseFloat(acc.NAV||0);
-      const upl=parseFloat(acc.unrealizedPL||0),mar=parseFloat(acc.marginAvailable||0);
-      const mpct=nav>0?mar/nav*100:0;
-      document.getElementById('a-bal').textContent=CUR+fmt(bal);
-      document.getElementById('a-cur').textContent=acc.currency||'GBP';
-      document.getElementById('nav-bal').textContent=CUR+fmt(bal);
-      document.getElementById('a-nav').textContent=CUR+fmt(nav);
-      document.getElementById('a-upl').textContent='Unrealized: '+(upl>=0?'+':'')+CUR+fmt(upl);
-      document.getElementById('a-upl').style.color=upl>=0?'var(--green)':'var(--red)';
-      const me=document.getElementById('a-mar');
-      me.textContent=CUR+fmt(mar);
-      me.className='acc-val '+(mpct<5?'r':mpct<20?'gold':'g');
-      document.getElementById('a-mpct').textContent=fmt(mpct,1)+'% of NAV';
-      document.getElementById('a-mcard').className='acc-card '+(mpct<5?'warn':mpct<20?'gold':'g');
-      const pe=document.getElementById('a-pnl');
-      pe.textContent=(pnl.total_pnl>=0?'+':'')+CUR+fmt(pnl.total_pnl||0);
-      pe.className='acc-val '+(pnl.total_pnl>=0?'g':'r');
-      document.getElementById('a-wr').textContent=(pnl.trade_count||0)+' trades today';
+    // ONE prices call for the open trades and the pulse strip (it used to be one call per trade + one more)
+    const want = [...new Set([...(trades||allTrades).map(t=>t.instrument), ...PULSE_INSTS, ...DXY_PAIRS])].filter(Boolean);
+    let prices = null, pricesErr = null;
+    try{ prices = (await api('/api/prices?instruments='+encodeURIComponent(want.join(',')), {}, 20000)).prices || {}; }
+    catch(e){ pricesErr = e.message; }
+
+    if(accR.status==='fulfilled') renderAccount(accR.value); else markAccountError();
+
+    if(trades){
+      allTrades = trades;
+      everLoaded = true;
+      renderPositions(trades, prices);
+    } else if(!everLoaded){
+      document.getElementById('pos-cards').innerHTML = errorBox('Could not load your positions', trR.reason.message);
     }
 
-    if(trD.ok){
-      allTrades=trD.trades;
-      renderPositions(trD.trades);
+    if(histR.status==='fulfilled') renderHistory(histR.value.trades||[]);
+    else if(!everLoaded || manual){
+      document.getElementById('hist-body').innerHTML='<tr><td colspan="8" class="empty">Could not load history: '+esc(histR.reason.message)+'</td></tr>';
+      document.getElementById('hist-count').textContent='—';
     }
-    try{ const hD=histR&&histR.ok?await histR.json():null; renderHistory(hD&&hD.ok?hD.trades:[]); }catch(e){ renderHistory([]); }
-  }catch(e){console.error(e);}
+
+    if(prices) updatePulse(prices);
+
+    const firstErr = [accR,trR,histR].find(x=>x.status==='rejected');
+    if(!firstErr && !pricesErr){ lastOkAt = new Date(); lastErrShown=''; setStatus(''); }
+    else {
+      const msg = firstErr ? firstErr.reason.message : 'Live prices unavailable: '+pricesErr;
+      if(everLoaded) setStatus(lastOkAt ? 'Last good update '+lastOkAt.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+'. '+msg : msg);
+      if(everLoaded && (manual || msg!==lastErrShown)) showToast('error', msg, 8000);
+      lastErrShown = msg;
+    }
+  } finally {
+    loading = false;
+  }
+}
+
+function setStatus(msg){
+  let el=document.getElementById('load-status');
+  if(!el){
+    el=document.createElement('div'); el.id='load-status'; el.className='load-status';
+    const main=document.querySelector('.main'); main.insertBefore(el, main.firstChild);
+  }
+  el.textContent=msg; el.style.display=msg?'block':'none';
 }
 
 // ── SEND TO TRADING MACHINE (read-only copy) ───────────────────────────────
 const OTM_URL = 'https://claude.ai/artifact/29hZNzixmrKDuCRunSUuxz#positions';
 async function sendToMachine(){
   const b=document.getElementById('send-otm'); b.disabled=true; const old=b.textContent; b.textContent='Reading OANDA…';
+  // Open the tab now, while the click still counts as a user action; pop-up blockers stop it after an await.
+  let win=null; try{ win=window.open('about:blank','otm'); }catch(e){}
   try{
-    const r=await fetch(`${API}/api/sync-snapshot?closed=100`,{signal:AbortSignal.timeout(20000)});
-    const d=await r.json(); if(!d.ok||!d.snapshot) throw new Error(d.detail||'No data');
+    const d=await apiWake('/api/sync-snapshot?closed=100');
+    if(!d.snapshot) throw new Error('No data returned');
     const text='OTM-SYNC1 '+JSON.stringify(d.snapshot);
     let copied=false; try{ await navigator.clipboard.writeText(text); copied=true; }catch(e){}
     if(copied){
-      showToast('success',`Copied ${d.snapshot.open.length} open and ${d.snapshot.closed.length} closed trades. In the Trading Machine: Positions → Sync from OANDA → paste.`);
-      window.open(OTM_URL,'otm');
-    } else { showCopyBox(text); }
-  }catch(e){ showToast('error','Could not read OANDA: '+e.message); }
+      showToast('success',`Copied ${d.snapshot.open.length} open and ${d.snapshot.closed.length} closed trades. In the Trading Machine: Positions → Sync from OANDA → paste.`, 9000);
+      if(win&&!win.closed) win.location.href=OTM_URL; else window.open(OTM_URL,'otm');
+    } else { if(win&&!win.closed) win.close(); showCopyBox(text); }
+  }catch(e){ if(win&&!win.closed) win.close(); showToast('error','Could not read OANDA: '+e.message, 9000); }
   finally{ b.disabled=false; b.textContent=old; }
 }
 function showCopyBox(text){
@@ -758,113 +867,61 @@ function showCopyBox(text){
   const ta=w.querySelector('textarea'); ta.value=text; ta.focus(); ta.select();
 }
 
-loadAll();
-setInterval(loadAll,30000);
-</script>
-
-
-<script>
 // ── MARKET PULSE STRIP ────────────────────────────────────────────────────────
-const _pulseAPI = window.location.hostname==='localhost'||window.location.hostname==='127.0.0.1'
-  ? 'http://localhost:8000' : 'https://oanda-trading-center.onrender.com';
-
-let _pulsePrev = {};
-
-function fmtPulse(v, decimals) {
-  return Number(v).toFixed(decimals);
+// The % shows the change since you opened this page.
+function setPulse(valId, chgId, key, price, decimals, invertColour){
+  const valEl=document.getElementById(valId), chgEl=document.getElementById(chgId);
+  if(!valEl||!chgEl||price==null||!isFinite(price)) return;
+  if(pulseFirst[key]==null) pulseFirst[key]=price;
+  valEl.textContent=Number(price).toFixed(decimals);
+  const chg=(price-pulseFirst[key])/pulseFirst[key]*100;
+  const up=chg>0.0001, dn=chg<-0.0001;
+  const cls=up?'pulse-up':dn?'pulse-dn':'pulse-neu';
+  valEl.className='pulse-val '+cls; chgEl.className='pulse-chg '+cls;
+  chgEl.textContent=(up?'▲ ':dn?'▼ ':'')+Math.abs(chg).toFixed(2)+'%';
+  chgEl.title='Change since you opened this page';
 }
+function midOf(p){ return p ? (p.mid!=null?Number(p.mid):(Number(p.bid)+Number(p.ask))/2) : null; }
 
-function setPulseItem(valId, chgId, price, prevPrice, decimals) {
-  const valEl = document.getElementById(valId);
-  const chgEl = document.getElementById(chgId);
-  if (!valEl || !chgEl) return;
-  valEl.textContent = fmtPulse(price, decimals);
-  if (prevPrice && prevPrice > 0) {
-    const chgPct = ((price - prevPrice) / prevPrice * 100);
-    const arrow  = chgPct > 0 ? '▲' : chgPct < 0 ? '▼' : '—';
-    const cls    = chgPct > 0 ? 'pulse-up' : chgPct < 0 ? 'pulse-dn' : 'pulse-neu';
-    valEl.className = `pulse-val ${cls}`;
-    chgEl.className = `pulse-chg ${cls}`;
-    chgEl.textContent = `${arrow} ${Math.abs(chgPct).toFixed(2)}%`;
-  } else {
-    valEl.className = 'pulse-val pulse-neu';
-    chgEl.textContent = '';
+function updatePulse(p){
+  // Real ICE US Dollar Index formula from its six pairs (it used to be 121/EURUSD,
+  // compared against 100/EURUSD, so the % change was always about +21%).
+  const m={}; DXY_PAIRS.forEach(k=>m[k]=midOf(p[k]));
+  if(DXY_PAIRS.every(k=>m[k]>0)){
+    const dxy=50.14348112*Math.pow(m.EUR_USD,-0.576)*Math.pow(m.USD_JPY,0.136)*Math.pow(m.GBP_USD,-0.119)
+             *Math.pow(m.USD_CAD,0.091)*Math.pow(m.USD_SEK,0.042)*Math.pow(m.USD_CHF,0.036);
+    setPulse('p-dxy','p-dxy-c','DXY',dxy,2);
   }
+  setPulse('p-xau','p-xau-c','XAU',midOf(p.XAU_USD),2);
+  setPulse('p-wti','p-wti-c','WTI',midOf(p.WTICO_USD),2);
+  setPulse('p-spx','p-spx-c','SPX',midOf(p.SPX500_USD),1);
+  setPulse('p-gbp','p-gbp-c','GBPJPY',midOf(p.GBP_JPY),3);
 }
 
-function updateSessions() {
-  const h = new Date().getUTCHours();
-  const m = new Date().getUTCMinutes();
-  const t = h + m/60;
-  const sessions = {
-    'sess-lon': t >= 7  && t < 17,
-    'sess-ny':  t >= 13 && t < 22,
-    'sess-tok': t >= 0  && t < 9,
-    'sess-syd': t >= 21 || t < 7,
+function updateSessions(){
+  const now=new Date(), d=now.getUTCDay(), t=now.getUTCHours()+now.getUTCMinutes()/60;
+  // FX is shut from Friday 22:00 to Sunday 21:00 UTC: show every session as closed then.
+  const weekend = d===6 || (d===5&&t>=22) || (d===0&&t<21);
+  const s={
+    'sess-lon': !weekend && t>=7  && t<16,   // London 07:00–16:00 UTC
+    'sess-ny':  !weekend && t>=13 && t<21,   // New York 13:00–21:00 UTC
+    'sess-tok': !weekend && t>=0  && t<9,
+    'sess-syd': !weekend && (t>=21 || t<6),
   };
-  Object.entries(sessions).forEach(([id, isOpen]) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.className = `pulse-sess-item ${isOpen ? 'on' : 'off'}`;
-    el.querySelector('.pulse-dot').className = `pulse-dot ${isOpen ? 'on' : 'off'}`;
+  Object.entries(s).forEach(([id,on])=>{
+    const el=document.getElementById(id); if(!el) return;
+    el.className='pulse-sess-item '+(on?'on':'off');
+    const dot=el.querySelector('.pulse-dot'); if(dot) dot.className='pulse-dot '+(on?'on':'off');
   });
 }
 
-async function updatePulse() {
-  try {
-    const r = await fetch(`${_pulseAPI}/api/prices`);
-    const d = await r.json();
-    if (!d.ok) return;
-    const p = d.prices;
-
-    // DXY proxy = inverse of EUR/USD
-    // When EUR/USD rises, DXY falls and vice versa
-    if (p.EUR_USD) {
-      const eurusd  = p.EUR_USD.mid;
-      const dxyProxy = 1 / eurusd * 121; // DXY approximation
-      const prevEur  = _pulsePrev.EUR_USD;
-      const prevDxy  = prevEur ? 1/prevEur*100 : null;
-      // DXY is INVERSE of EUR/USD direction
-      setPulseItem('p-dxy','p-dxy-c', dxyProxy, prevDxy, 2);
-      // Flip the colour for DXY (EUR up = DXY down)
-      const dxyEl = document.getElementById('p-dxy');
-      if (dxyEl && prevDxy) {
-        const isUp = dxyProxy > prevDxy;
-        dxyEl.className = `pulse-val ${isUp?'pulse-up':'pulse-dn'}`;
-        const chgEl = document.getElementById('p-dxy-c');
-        if(chgEl){
-          const pct = Math.abs((dxyProxy-prevDxy)/prevDxy*100);
-          chgEl.className = `pulse-chg ${isUp?'pulse-up':'pulse-dn'}`;
-          chgEl.textContent = `${isUp?'▲':'▼'} ${pct.toFixed(2)}%`;
-        }
-      }
-      _pulsePrev.EUR_USD = eurusd;
-    }
-
-    if (p.XAU_USD) {
-      setPulseItem('p-xau','p-xau-c', p.XAU_USD.mid, _pulsePrev.XAU_USD, 2);
-      _pulsePrev.XAU_USD = p.XAU_USD.mid;
-    }
-    if (p.WTICO_USD) {
-      setPulseItem('p-wti','p-wti-c', p.WTICO_USD.mid, _pulsePrev.WTICO_USD, 2);
-      _pulsePrev.WTICO_USD = p.WTICO_USD.mid;
-    }
-    if (p.SPX500_USD) {
-      setPulseItem('p-spx','p-spx-c', p.SPX500_USD.mid, _pulsePrev.SPX500_USD, 1);
-      _pulsePrev.SPX500_USD = p.SPX500_USD.mid;
-    }
-    if (p.GBP_JPY) {
-      setPulseItem('p-gbp','p-gbp-c', p.GBP_JPY.mid, _pulsePrev.GBP_JPY, 3);
-      _pulsePrev.GBP_JPY = p.GBP_JPY.mid;
-    }
-  } catch(e) {}
-  updateSessions();
-}
-
-// Start pulse
-updatePulse();
-setInterval(updatePulse, 30000);
+// ── START ─────────────────────────────────────────────────────────────────────
+updateSessions();
+loadAll();
+setInterval(()=>{ if(!document.hidden) loadAll(); }, REFRESH_MS);   // no polling in a background tab
 setInterval(updateSessions, 60000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) loadAll(); });
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') document.querySelectorAll('.modal-overlay.show').forEach(m=>m.classList.remove('show')); });
 </script>
 
 <!-- MOBILE BOTTOM NAV -->
