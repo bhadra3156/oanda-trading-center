@@ -151,7 +151,7 @@ def safety_check(sig: dict, oanda_client, correlation_checker=None) -> tuple:
     return True, "All checks passed"
 
 
-def add_pending_trade(sig: dict, units: int):
+def add_pending_trade(sig: dict, units: int, expiry_minutes: int = None):
     """Store a trade as pending, waiting for YES/NO."""
     inst = sig.get("instrument")
     _pending_trades[inst] = {
@@ -164,11 +164,12 @@ def add_pending_trade(sig: dict, units: int):
         "confidence": sig.get("confidence"),
         "atr":        sig.get("atr"),
         "session":    sig.get("session"),
-        "expires_at": time.time() + (EXPIRY_MINUTES * 60),
+        "expires_at": time.time() + ((expiry_minutes or EXPIRY_MINUTES) * 60),
+        "source":     sig.get("source", "h4"),
         "status":     "WAITING",
         "created_at": datetime.utcnow().strftime("%H:%M UTC"),
     }
-    logger.info(f"Pending trade added: {inst} {sig.get('signal')} — expires in {EXPIRY_MINUTES}min")
+    logger.info(f"Pending trade added: {inst} {sig.get('signal')} — expires in {expiry_minutes or EXPIRY_MINUTES}min")
 
 
 def get_pending_trade(inst: str) -> Optional[dict]:
@@ -271,6 +272,15 @@ def calculate_units(balance: float, atr: float, sig: dict, open_trades: list = N
     return units
 
 
+def _reply_word(inst: str) -> str:
+    base, quote = (inst.split("_") + [""])[:2]
+    if base == "XAU": return "GOLD"
+    if base == "WTICO": return "OIL"
+    if base == "UK100": return "FTSE"
+    if base == "SPX500": return "SPX"
+    return base if len(base) > 3 else base + quote
+
+
 def process_telegram_reply(
     message_text: str,
     oanda_client,
@@ -283,7 +293,11 @@ def process_telegram_reply(
     """
     global _last_update_id
 
-    text = message_text.strip().upper()
+    text = " ".join(message_text.strip().upper().split())
+    want = None
+    if text.startswith("YES "):          # "YES CORN", "YES GOLD", "YES GBP/JPY"
+        want = text[4:].strip().replace("/", "_").replace(" ", "")
+        text = "YES"
 
     if text == "YES":
         # Find the most recently added pending trade
@@ -298,6 +312,24 @@ def process_telegram_reply(
         ]
         if not pending_insts:
             telegram_bot.send("No trades waiting for confirmation.")
+            return False
+
+        if want:
+            alias = {"GOLD": "XAU", "OIL": "WTICO", "WTI": "WTICO", "NATURALGAS": "NATGAS", "GAS": "NATGAS",
+                     "SP500": "SPX500", "S&P500": "SPX500", "SPX": "SPX500", "FTSE": "UK100"}
+            if want in ("GBPJPY", "GBPCAD", "USDJPY", "EURUSD", "GBPUSD"):
+                want = want[:3] + "_" + want[3:]
+            w = alias.get(want, want)
+            match = [i for i in pending_insts if i == w or i.startswith(w + "_") or i.replace("_", "") == w]
+            if not match:
+                telegram_bot.send(f"No pending trade matches '{want}'. Waiting: " +
+                                  ", ".join(i.replace("_", "/") for i in pending_insts))
+                return False
+            pending_insts = match
+        elif len(pending_insts) > 1:
+            telegram_bot.send("More than one trade is waiting: " +
+                              ", ".join(i.replace("_", "/") for i in pending_insts) +
+                              ". Reply YES plus the market, e.g. YES " + _reply_word(pending_insts[0]) + ".")
             return False
 
         # Pick the one closest to expiry (most urgent)
