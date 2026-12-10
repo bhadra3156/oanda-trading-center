@@ -87,6 +87,22 @@ _last_tg_update_id   = 0
 # Until it is set, these endpoints behave exactly as before.
 TRADE_KEY = os.getenv("TRADE_KEY", "").strip()
 
+def _oanda_http_error(e):
+    """Turn an OANDA failure into a clear HTTP error the pages can show.
+    A rejected token used to come back as a bare 500 the pages ignored."""
+    code = getattr(e, "code", None)
+    msg = str(e)
+    if code in (401, 403) or "Insufficient authorization" in msg:
+        return HTTPException(status_code=502, detail=(
+            "OANDA rejected the API token (" + msg[:200] + "). "
+            "The OANDA_API_KEY on Render is expired, revoked, or does not match "
+            "OANDA_ACCOUNT_ID / OANDA_ENVIRONMENT. Generate a new token in OANDA "
+            "and update it in Render's Environment settings."))
+    if "timed out" in msg.lower() or "timeout" in type(e).__name__.lower():
+        return HTTPException(status_code=504, detail="OANDA did not respond in time. Try again shortly.")
+    return HTTPException(status_code=502, detail="OANDA error: " + msg[:300])
+
+
 def _require_trade_key(x_trade_key):
     if TRADE_KEY and not hmac.compare_digest((x_trade_key or "").strip(), TRADE_KEY):
         raise HTTPException(status_code=401, detail="Trade key required")
@@ -157,30 +173,35 @@ async def health():
 
 # ── ACCOUNT ───────────────────────────────────────────────────────────────────
 @app.get("/api/account")
-async def get_account():
+def get_account():
+    # Plain "def": FastAPI runs it in a worker thread, so slow OANDA calls
+    # no longer block every other request (they did as "async def").
     try:
         summary = oanda.get_account_summary()
         pnl     = oanda.get_daily_pnl()
         return {"ok": True, "account": summary, "pnl": pnl}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _oanda_http_error(e)
 
 
 # ── PRICES ────────────────────────────────────────────────────────────────────
 @app.get("/api/prices")
-async def get_prices():
-    prices = {}
-    for inst in INSTRUMENTS:
-        try:
-            prices[inst] = oanda.get_live_price(inst)
-        except Exception:
-            pass
+def get_prices(instruments: Optional[str] = None):
+    wanted = INSTRUMENTS
+    if instruments:
+        wanted = [i for i in instruments.split(",") if re.fullmatch(r"[A-Z0-9]{2,8}_[A-Z]{3}", i)][:40] or INSTRUMENTS
+    try:
+        prices = oanda.get_live_prices(wanted)
+    except Exception as e:
+        # Report the failure instead of returning ok:true with no prices.
+        err = _oanda_http_error(e)
+        return {"ok": False, "prices": {}, "detail": err.detail, "timestamp": datetime.utcnow().isoformat()}
     return {"ok": True, "prices": prices, "timestamp": datetime.utcnow().isoformat()}
 
 
 # ── SINGLE LIVE PRICE (used by execute.html) ─────────────────────────────────
 @app.get("/api/price/{instrument}")
-async def get_price(instrument: str):
+def get_price(instrument: str):
     if not re.fullmatch(r"[A-Z0-9]{2,8}_[A-Z]{3}", instrument or ""):
         raise HTTPException(status_code=400, detail="Bad instrument")
     try:
@@ -191,41 +212,41 @@ async def get_price(instrument: str):
 
 # ── TRADES ────────────────────────────────────────────────────────────────────
 @app.get("/api/trades")
-async def get_trades():
+def get_trades():
     try:
         trades = oanda.get_open_trades()
         return {"ok": True, "trades": trades}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _oanda_http_error(e)
 
 
 # ── CLOSED TRADE HISTORY (read-only) ──────────────────────────────────────────
 @app.get("/api/history")
-async def get_history(count: int = 50):
+def get_history(count: int = 50):
     try:
         return {"ok": True, "trades": oanda.get_trade_history(count=max(1, min(int(count), 500)))}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _oanda_http_error(e)
 
 
 # ── SYNC SNAPSHOT (read-only; for the "Send to Trading Machine" button) ──────
 @app.get("/api/sync-snapshot")
-async def sync_snapshot(closed: int = 100):
+def sync_snapshot(closed: int = 100):
     from api.sync import build_snapshot
     try:
         account = oanda.get_account_summary()
         open_tr = oanda.get_open_trades()
         closed_tr = oanda.get_trade_history(count=max(1, min(int(closed), 500)))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _oanda_http_error(e)
     prices = {}
-    for inst in sorted({t.get("instrument") for t in open_tr if t.get("instrument")} | {"GBP_USD", "EUR_USD", "USD_JPY"}):
-        try:
-            p = oanda.get_live_price(inst)
+    wanted = sorted({t.get("instrument") for t in open_tr if t.get("instrument")} | {"GBP_USD", "EUR_USD", "USD_JPY"})
+    try:
+        for inst, p in oanda.get_live_prices(wanted).items():
             if p and p.get("mid"):
                 prices[inst] = p["mid"]
-        except Exception:
-            pass
+    except Exception:
+        pass
     return {"ok": True, "snapshot": build_snapshot(account, open_tr, closed_tr, prices)}
 
 
