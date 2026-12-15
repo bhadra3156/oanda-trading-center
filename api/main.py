@@ -545,6 +545,14 @@ async def raschke_results():
                 L.append(f"  ACCOUNT £{a['startGBP']:.0f} (2023-26): end £{a['endGBP']} ({a['returnPct']}%), max DD {a['maxDrawdownPct']}%, "
                          f"{a['tradesTaken']} trades, skipped {a['skipped']}")
             L.append("  PER MARKET (n/avgR/PF): " + " | ".join(f"{m} {x['n']}/{x['avgR']}/{x['PF']}" for m, x in r["perMarket"].items()))
+            for vn, vv in (r.get("views") or {}).items():
+                if not vv:
+                    L.append(f"  VIEW {vn}: no markets"); continue
+                f = vv["full"]; h = vv["blocks"].get("2023-2026", {})
+                acc = " ; ".join(f"£{x['startGBP']:.0f}->£{x['endGBP']} DD {x['maxDrawdownPct']}% trades {x['tradesTaken']} skipped {x['skipped']}" for x in vv["accounts"])
+                L.append(f"  VIEW {vn}: PASS {'YES' if vv['pass'] else 'NO'} | 2013-26 n {f.get('trades')} avgR {f.get('avgR')} PF {f.get('profitFactor')} t {f.get('tStat')} | "
+                         f"2023-26 PF {h.get('profitFactor')} avgR {h.get('avgR')} | blocks avgR " + "/".join(str(b.get('avgR')) for b in vv['blocks'].values()) +
+                         f" | markets+ {vv['marketsProfitable']} | {acc}")
         else:
             L.append(f"  max DD at 10% vol {r.get('maxDrawdownPctAt10Vol')}%, equity x{r.get('endEquityAt10Vol')}, markets {r.get('markets')}")
     return PlainTextResponse("\n".join(L))

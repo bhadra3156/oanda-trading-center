@@ -49,7 +49,7 @@ import os, sys, math, time, logging
 from datetime import datetime, timezone, timedelta
 
 logger = logging.getLogger("raschke")
-VERSION = "raschke-1"
+VERSION = "raschke-2"
 KEY = "research_raschke"
 DATA_FROM = datetime(2012, 6, 1, tzinfo=timezone.utc)
 EVAL_FROM = datetime(2013, 1, 1, tzinfo=timezone.utc)
@@ -70,6 +70,23 @@ CANDIDATES = [
     "USB10Y_USD", "USB02Y_USD", "DE10YB_EUR", "UK10YB_GBP",
     "AUD_USD", "NZD_USD", "USD_CAD", "USD_CHF", "EUR_JPY", "EUR_GBP", "AUD_JPY", "EUR_CHF",
 ]
+
+
+# Round 3b (15 Dec 2026): every strategy is also judged BEFORE costs ("gross") and with Interactive Brokers
+# micro-futures costs ("futures"): $1 (or €1) commission per side plus one tick of slippage per side, no financing
+# mark-up (the futures price carries the interest difference, which the OANDA price history approximates).
+FUTURES = {
+    "XAU_USD": ("MGC", 10, 0.1, "USD"), "XAG_USD": ("SIL", 1000, 0.005, "USD"), "WTICO_USD": ("MCL", 100, 0.01, "USD"),
+    "XCU_USD": ("MHG", 2500, 0.0005, "USD"), "SPX500_USD": ("MES", 5, 0.25, "USD"), "NAS100_USD": ("MNQ", 2, 0.25, "USD"),
+    "US30_USD": ("MYM", 0.5, 1.0, "USD"), "DE30_EUR": ("FDXS", 1, 1.0, "EUR"), "EUR_USD": ("M6E", 12500, 0.0001, "USD"),
+    "GBP_USD": ("M6B", 6250, 0.0001, "USD"), "AUD_USD": ("M6A", 10000, 0.0001, "USD"),
+}
+FUT_COMMISSION = 1.0
+
+
+def fut_cost(inst):
+    sym, mult, tick, ccy = FUTURES[inst]
+    return 2 * (FUT_COMMISSION / mult + tick)          # round trip, in price units
 
 
 # ───────────────────────── indicators ─────────────────────────
@@ -427,7 +444,7 @@ def stats(rs):
             "maxDrawdownR": round(dd, 1), "worstLosingStreak": ws}
 
 
-def account(trades, start, gbp_factor, info):
+def account(trades, start, gbp_factor, info, sizer=None):
     """Holdout account: 0.5% risk, 1.5% open-risk cap, 1% daily and 2.5% weekly realised-loss stops, OANDA sizes.
     Drawdown is measured on closed trades (intraday swings of open trades are not marked)."""
     ev = sorted([t for t in trades if t["t"] >= HOLDOUT], key=lambda x: x["t"])
@@ -447,12 +464,17 @@ def account(trades, start, gbp_factor, info):
         risk = bal * RISK_PCT / 100
         if sum(o["risk"] for o in open_) + risk > bal * OPEN_CAP_PCT / 100:
             skipped["open-risk cap"] += 1; continue
-        f = gbp_factor(t["inst"], t["t"])
-        mn, prec = info.get(t["inst"], (1.0, 0))
-        units = math.floor(risk / (t["R"] * f) * 10 ** prec) / 10 ** prec if f else 0
-        if units < mn or units <= 0:
-            skipped["size"] += 1; continue
-        rg = units * t["R"] * f
+        if sizer:
+            rg = sizer(t, risk)
+            if not rg:
+                skipped["size"] += 1; continue
+        else:
+            f = gbp_factor(t["inst"], t["t"])
+            mn, prec = info.get(t["inst"], (1.0, 0))
+            units = math.floor(risk / (t["R"] * f) * 10 ** prec) / 10 ** prec if f else 0
+            if units < mn or units <= 0:
+                skipped["size"] += 1; continue
+            rg = units * t["R"] * f
         open_.append(dict(t, risk=rg, pnl=t["r"] * rg)); taken += 1
     for o in sorted(open_, key=lambda o: o["xt"]):
         bal += o["pnl"]; peak = max(peak, bal); dd = max(dd, (peak - bal) / peak * 100)
@@ -460,7 +482,7 @@ def account(trades, start, gbp_factor, info):
             "maxDrawdownPct": round(dd, 1), "tradesTaken": taken, "skipped": skipped}
 
 
-def judge(name, trades, gbp_factor, info):
+def judge(name, trades, gbp_factor, info, sizer=None):
     trades = sorted([t for t in trades if t["t"] >= EVAL_FROM], key=lambda x: x["t"])
     allr = [t["r"] for t in trades]
     full = stats(allr)
@@ -471,7 +493,7 @@ def judge(name, trades, gbp_factor, info):
         per.setdefault(t["inst"], []).append(t["r"])
     per = {k: stats(v) for k, v in per.items()}
     prof = sum(1 for s in per.values() if s["totalR"] > 0)
-    accts = [account(trades, a, gbp_factor, info) for a in ACCOUNTS]
+    accts = [account(trades, a, gbp_factor, info, sizer) for a in ACCOUNTS]
     checks = {
         "a) t>=2.5 over 2013-2026": bool(full.get("tStat") and full["tStat"] >= 2.5 and full["avgR"] > 0),
         "b) positive in every block": all(b.get("trades", 0) and b["avgR"] > 0 for b in blocks.values()),
@@ -596,11 +618,26 @@ def run(client, account_id, progress=None, save=None, now=None):
     result["shortTermMarkets"] = cheap
     result["spreadToATR"] = {i: round(spreads.get(i, 0) / (sum(x for x in A[i][-250:] if x) / max(1, len([x for x in A[i][-250:] if x]))), 4) for i in insts}
 
+    def fut_sizer(t, risk):
+        """Whole micro contracts; returns the GBP risked, or None when 1 contract is too big."""
+        sym, mult, tick, ccy = FUTURES[t["inst"]]
+        per = t["R"] * mult * (gbp_factor("X_" + ccy, t["t"]) or 0)
+        n = math.floor(risk / per) if per > 0 else 0
+        return n * per if n >= 1 else None
+
+    def brief(j):
+        return {k: j[k] for k in ("pass", "checks", "full", "blocks", "marketsProfitable", "accounts") if k in j}
+
     def finish(name, raw):
         for t in raw:
             f = fin.get(t["inst"], {"long": -0.03, "short": -0.03})
             t["r"] = r_of(t, spreads.get(t["inst"], 0.0), f["long"], f["short"])
-        result["results"].append(judge(name, raw, gbp_factor, info))
+        main = judge(name, raw, gbp_factor, info)
+        gross = [dict(t, r=r_of(t, 0.0, 0.0, 0.0)) for t in raw]
+        fut = [dict(t, r=r_of(t, fut_cost(t["inst"]), 0.0, 0.0)) for t in raw if t["inst"] in FUTURES]
+        main["views"] = {"before costs": brief(judge(name, gross, gbp_factor, info)),
+                         "IBKR micro futures": brief(judge(name, fut, gbp_factor, info, fut_sizer)) if fut else None}
+        result["results"].append(main)
         if save: save(result)
 
     # trend round on the wider universe (all markets; costs matter less for slow trades)
