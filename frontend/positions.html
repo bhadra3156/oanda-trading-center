@@ -209,7 +209,7 @@ tr:hover td{background:rgba(255,255,255,0.015)}
   <div class="nav-logo"><div class="nav-dot"></div>OANDA TRADING CENTER</div>
   <div class="nav-links">
     <a href="index.html"       class="nav-link">Dashboard</a>
-    <a href="calculator.html"  class="nav-link">Calculator</a>
+    <a href="calculator.html"  class="nav-link">Trade</a>
     <a href="positions.html"   class="nav-link active">Positions</a>
     <a href="backtest.html"    class="nav-link">Backtest</a>
     <a href="https://claude.ai/artifact/29hZNzixmrKDuCRunSUuxz" target="_blank" rel="noopener" class="nav-link" title="Journal, performance, risk and correlation now live in the Trading Machine">Trading Machine ↗</a>
@@ -609,7 +609,7 @@ function renderPositions(trades, prices){
   const posEl=document.getElementById('a-pos');
 
   if(!trades||trades.length===0){
-    container.innerHTML='<div class="empty">No open positions.<br><a href="calculator.html" style="color:var(--blue);text-decoration:none">Go to Calculator to find a setup</a></div>';
+    container.innerHTML='<div class="empty">No open positions.<br><a href="calculator.html" style="color:var(--blue);text-decoration:none">Go to Trade to find a setup</a></div>';
     if(uplEl){uplEl.textContent=money(0);uplEl.className='acc-val';}
     if(posEl)posEl.textContent='0 positions';
     return;
@@ -714,7 +714,7 @@ function renderPositions(trades, prices){
           <button class="pos-action close-full" type="button" onclick="confirmClose('${esc(t.id)}')">Close Position</button>
           <button class="pos-action breakeven" type="button" onclick="showToast('info','Breakeven: move the stop to ${fmtP(inst,entry)} in OANDA',8000)">Move to Breakeven</button>
           <button class="pos-action secondary" type="button" onclick="window.location.href='calculator.html'">Recalculate</button>
-          <button class="pos-action goto-calc" type="button" onclick="window.location.href='calculator.html'">Calculator</button>
+          <button class="pos-action goto-calc" type="button" onclick="window.location.href='calculator.html'">Trade</button>
         </div>
       </div>
     </div>`;
@@ -937,7 +937,7 @@ document.addEventListener('keydown', e=>{ if(e.key==='Escape') document.querySel
     </a>
     <a href="calculator.html" class="mobile-nav-item ">
       <span class="mobile-nav-icon">🧮</span>
-      <span class="mobile-nav-label">Calculator</span>
+      <span class="mobile-nav-label">Trade</span>
     </a>
     <a href="https://claude.ai/artifact/29hZNzixmrKDuCRunSUuxz" target="_blank" rel="noopener" class="mobile-nav-item ">
       <span class="mobile-nav-icon">🧭</span>
