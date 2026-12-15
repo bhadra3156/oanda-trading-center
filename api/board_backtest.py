@@ -33,11 +33,11 @@ WARMUP_H4, WARMUP_D = 320, 260
 
 
 # ───────────────────────── Supabase (otm_kv) ─────────────────────────
-def kv_put(value):
+def kv_put(value, key_name=None):
     url, key = os.getenv("SUPABASE_URL", "").rstrip("/"), os.getenv("SUPABASE_KEY", "")
     if not url or not key:
         logger.warning("Supabase not configured"); return False
-    body = json.dumps([{"key": KEY, "value": value, "updated_at": datetime.now(timezone.utc).isoformat()}]).encode()
+    body = json.dumps([{"key": key_name or KEY, "value": value, "updated_at": datetime.now(timezone.utc).isoformat()}]).encode()
     req = urllib.request.Request(f"{url}/rest/v1/otm_kv?on_conflict=key", data=body, method="POST", headers={
         "apikey": key, "Authorization": f"Bearer {key}", "Content-Type": "application/json",
         "Prefer": "resolution=merge-duplicates,return=minimal"})
@@ -47,11 +47,11 @@ def kv_put(value):
         logger.error(f"otm_kv write failed: {e}"); return False
 
 
-def kv_get():
+def kv_get(key_name=None):
     url, key = os.getenv("SUPABASE_URL", "").rstrip("/"), os.getenv("SUPABASE_KEY", "")
     if not url or not key:
         return None
-    req = urllib.request.Request(f"{url}/rest/v1/otm_kv?key=eq.{KEY}&select=value,updated_at",
+    req = urllib.request.Request(f"{url}/rest/v1/otm_kv?key=eq.{key_name or KEY}&select=value,updated_at",
                                  headers={"apikey": key, "Authorization": f"Bearer {key}"})
     try:
         rows = json.loads(urllib.request.urlopen(req, timeout=15).read() or b"[]")

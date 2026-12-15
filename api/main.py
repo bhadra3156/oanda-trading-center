@@ -428,11 +428,19 @@ async def _maybe_start_backtest():
         v = (row or {}).get("value") or {}
         # a run started before this server process began was killed by the restart: start again
         stale_run = v.get("status") == "running" and v.get("startedAt", "") < _PROCESS_START
-        if v.get("version") == bt.VERSION and v.get("status") in ("done", "running") and not stale_run:
-            return
         import subprocess, sys as _sys
-        _backtest_proc = subprocess.Popen([_sys.executable, "-m", "api.board_backtest"])
-        logger.info(f"Board backtest started (pid {_backtest_proc.pid})")
+        if not (v.get("version") == bt.VERSION and v.get("status") in ("done", "running") and not stale_run):
+            _backtest_proc = subprocess.Popen([_sys.executable, "-m", "api.board_backtest"])
+            logger.info(f"Board backtest started (pid {_backtest_proc.pid})")
+            return
+        # strategy research (daily/weekly candidates): once per research version
+        from api import research as rs
+        row = await asyncio.get_running_loop().run_in_executor(None, lambda: bt.kv_get(rs.KEY))
+        r = (row or {}).get("value") or {}
+        stale = r.get("status") == "running" and r.get("startedAt", "") < _PROCESS_START
+        if not (r.get("version") == rs.VERSION and r.get("status") in ("done", "running") and not stale):
+            _backtest_proc = subprocess.Popen([_sys.executable, "-m", "api.research"])
+            logger.info(f"Strategy research started (pid {_backtest_proc.pid})")
     except Exception as e:
         logger.warning(f"Board backtest not started: {e}")
 
@@ -458,6 +466,39 @@ async def board_backtest_results():
         L.append(f"  {m}: {s['trades']} / {s['winRate']} / {s['avgR']} / {s['totalR']} / {s['profitFactor']} / {s['maxDrawdownR']}")
     L.append("SPREAD COST USED: " + ", ".join(f"{k} {x}" for k, x in v.get("spreadCost", {}).items()))
     L.append("CAVEATS: " + " | ".join(v.get("caveats", [])))
+    return PlainTextResponse("\n".join(L))
+
+
+@app.get("/api/research/daily")
+async def research_results():
+    """Plain-text summary of the daily/weekly strategy research (read-only)."""
+    from fastapi.responses import PlainTextResponse
+    from api import board_backtest as bt, research as rs
+    row = await asyncio.get_running_loop().run_in_executor(None, lambda: bt.kv_get(rs.KEY))
+    v = (row or {}).get("value") or {}
+    if not v:
+        return PlainTextResponse("No research result yet.")
+    L = [f"STRATEGY RESEARCH {v.get('version')} | status {v.get('status')} | {v.get('progress', '')} | started {v.get('startedAt')} | finished {v.get('finishedAt')}"]
+    if v.get("error"):
+        L.append("ERROR: " + v["error"])
+    if v.get("split"):
+        L.append(f"TRAIN: entries before {v['split']['trainBefore']} | TEST: {v['split']['trainBefore']} to {v['split']['testTo']} | "
+                 f"risk {v['sizing']['riskPct']}% per trade, open-risk cap {v['sizing']['openRiskCapPct']}% | costs: {v['costs']}")
+        L.append("HISTORY STARTS: " + ", ".join(f"{k} {x}" for k, x in (v.get("history") or {}).items()))
+    for st in v.get("strategies", []):
+        L.append("")
+        L.append(f"=== {st['strategy']} | chosen on train: {st['chosen']} | PASS: {'YES' if st['pass'] else 'NO'} | checks: {st['checks']}")
+        L.append(f"  TRAIN: {st['train']}")
+        L.append(f"  TEST : {st['test']}")
+        L.append(f"  markets profitable in test: {st['marketsProfitable']} of {len(st['perMarketTest'])}")
+        for a in st["accounts"]:
+            L.append(f"  ACCOUNT £{a['startGBP']:.0f}: end £{a['endGBP']} ({a['returnPct']}%, {a['annualPct']}%/yr), max DD {a['maxDrawdownPct']}%, "
+                     f"{a['tradesTaken']} trades, skipped {a['skipped']}, tradable: {', '.join(a['marketsTradable'])}")
+        L.append("  ALL SETTINGS (train avgR/PF/n -> test avgR/PF/n): " + " | ".join(
+            f"{x['setting']}: {x['train'].get('avgR')}/{x['train'].get('profitFactor')}/{x['train'].get('trades')} -> "
+            f"{x['test'].get('avgR')}/{x['test'].get('profitFactor')}/{x['test'].get('trades')}" for x in st["allSettings"]))
+        L.append("  PER MARKET TEST (n / win% / avgR / totalR / PF): " + " | ".join(
+            f"{m} {x['trades']}/{x['winRate']}/{x['avgR']}/{x['totalR']}/{x['profitFactor']}" for m, x in st["perMarketTest"].items()))
     return PlainTextResponse("\n".join(L))
 
 
