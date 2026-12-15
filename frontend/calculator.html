@@ -218,7 +218,7 @@ nav {
 /* INSTRUMENT SELECT */
 .instrument-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
   margin-bottom: 1.5rem;
 }
@@ -1082,20 +1082,17 @@ const API = window.location.hostname === 'localhost' || window.location.hostname
 
 const INSTRUMENTS = [
   {id:'EUR_USD', name:'EUR/USD', cat:'FX'},
-  {id:'GBP_JPY', name:'GBP/JPY', cat:'FX'},
+  {id:'USD_JPY', name:'USD/JPY', cat:'FX'},
+  {id:'GBP_CAD', name:'GBP/CAD', cat:'FX'},
   {id:'XAU_USD', name:'XAU/USD', cat:'Metal'},
   {id:'XAG_USD', name:'XAG/USD', cat:'Metal'},
-  {id:'XPD_USD', name:'XPD/USD', cat:'Metal'},
   {id:'NATGAS_USD', name:'NATGAS', cat:'Energy'},
   {id:'WTICO_USD', name:'WTI OIL', cat:'Energy'},
   {id:'CORN_USD',  name:'CORN',   cat:'Agri'},
   {id:'SUGAR_USD', name:'SUGAR',  cat:'Agri'},
   {id:'WHEAT_USD', name:'WHEAT',  cat:'Agri'},
-  {id:'SOYBN_USD', name:'SOYBN',  cat:'Agri'},
   {id:'SPX500_USD',name:'SPX500', cat:'Index'},
-  {id:'NAS100_USD',name:'NAS100', cat:'Index'},
   {id:'UK100_GBP', name:'UK100',  cat:'Index'},
-  {id:'DE30_EUR',  name:'DE30',   cat:'Index'},
 ];
 
 let state = {
@@ -1210,7 +1207,8 @@ async function fetchAccount() {
 
 async function fetchPrices() {
   try {
-    const r = await fetch(`${API}/api/prices`);
+    // ask for this page's own markets (the server's default list is shorter, which left some tiles on "...")
+    const r = await fetch(`${API}/api/prices?instruments=${INSTRUMENTS.map(i => i.id).join(',')}`);
     const d = await r.json();
     if (!d.ok) return;
     state.prices = d.prices;
