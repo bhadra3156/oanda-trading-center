@@ -467,7 +467,8 @@ async def board_alerts_status():
     from api import board_alerts as ba
     return {"ok": True, "enabled": os.getenv("BOARD_ALERTS", "on").lower() != "off",
             "settings": {"riskPct": ba.RISK_PCT, "dailyPct": ba.DAILY_PCT, "weeklyPct": ba.WEEKLY_PCT,
-                         "maxOpen": ba.MAX_OPEN, "replyMinutes": ba.REPLY_MIN, "grades": list(ba.GRADES)},
+                         "maxOpen": ba.MAX_OPEN, "replyMinutes": ba.REPLY_MIN, "grades": list(ba.GRADES),
+                         "offerTrades": ba.OFFER_TRADES},
             "dailyTrendAlerts": os.getenv("DAILY_TREND_ALERTS", "off").lower() == "on", **ba.STATUS}
 
 

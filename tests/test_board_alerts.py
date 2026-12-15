@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from api import board_alerts as ba
+ba.OFFER_TRADES = True          # the order tests below exercise the YES path; live default is off
 
 NOW = datetime(2026, 12, 16, 10, 5, tzinfo=timezone.utc)          # Wednesday 10:05 London
 STRONG_BULL = {"bias": "Strong Bull", "trend": "Bullish", "htf": "Bullish", "psar": "Bull · strengthening",
@@ -137,6 +138,16 @@ def test_b_setups_do_not_alert_by_default():
     oa, tg = FakeOanda(balance=10000), FakeTG()
     assert ba.GRADES == ("A",)
     assert ba.run_after_close(board(b_read), oa, FakeLive(PX), tg, {}, add_pending=lambda *a: None, now=NOW) == []
+
+
+def test_offer_switched_off_sends_information_only():
+    ba.OFFER_TRADES = False
+    try:
+        oa, tg, pend = FakeOanda(balance=10000), FakeTG(), []
+        sent = ba.run_after_close(board(), oa, FakeLive(PX), tg, {}, add_pending=lambda *a: pend.append(a), now=NOW)
+        assert sent == ["XAU_USD"] and not pend and "information only" in tg.sent[0] and "YES" not in tg.sent[0]
+    finally:
+        ba.OFFER_TRADES = True
 
 
 def test_max_open_alerts_without_offer():

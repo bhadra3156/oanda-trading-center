@@ -19,6 +19,7 @@ Settings (Render environment variables, all optional):
   BOARD_MAX_OPEN      3        maximum open trades
   BOARD_REPLY_MIN     30       minutes a YES stays valid
   BOARD_GRADES        A        grades that alert: "A" or "A,B"
+  BOARD_OFFER_TRADES  off      on = alerts offer YES-to-trade (off since the backtest lost money)
 """
 import os, math, logging
 from datetime import datetime, timezone, timedelta
@@ -45,6 +46,9 @@ WEEKLY_PCT = _env_num("BOARD_WEEKLY_PCT", 10)
 MAX_OPEN = int(_env_num("BOARD_MAX_OPEN", 3))
 REPLY_MIN = int(_env_num("BOARD_REPLY_MIN", 30))
 # Which grades alert: "A" (default, set 15 Dec 2026 at the user's request) or "A,B"
+# YES-to-trade switched OFF on 15 Dec 2026: the 2-year backtest of these rules lost money.
+# Alerts are information only unless BOARD_OFFER_TRADES=on is set on Render.
+OFFER_TRADES = os.getenv("BOARD_OFFER_TRADES", "off").lower() == "on"
 GRADES = tuple(g.strip().upper() for g in os.getenv("BOARD_GRADES", "A").split(",") if g.strip())
 MOVE_LIMIT_R = 0.3
 STATUS = {"version": "board-alerts-1", "lastRun": None, "lastSent": [], "lastGrades": {}, "lock": None}          # YES is refused if price has moved more than 0.3R from the alert's entry
@@ -406,7 +410,9 @@ def run_after_close(board, oanda, live, telegram, last, news_check=None, corr_ad
         p = sc["plan"]
         q = px.get(inst) or {}
         why, units, risk_gbp = None, 0, 0.0
-        if not p:
+        if not OFFER_TRADES:
+            why = "information only — automatic trading is switched off while new strategies are tested."
+        elif not p:
             why = "no price/ATR for a plan."
         elif p["entryType"] != "Market":
             why = f"RSI is stretched — the Board says wait for a pullback to `{_fmt(p['entry'], inst)}`. Place it on the Trade page if it gets there."
