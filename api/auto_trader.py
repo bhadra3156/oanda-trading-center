@@ -166,6 +166,10 @@ def add_pending_trade(sig: dict, units: int, expiry_minutes: int = None):
         "session":    sig.get("session"),
         "expires_at": time.time() + ((expiry_minutes or EXPIRY_MINUTES) * 60),
         "source":     sig.get("source", "h4"),
+        # Board alerts (api/board_alerts.py): second target, 1R distance, grade
+        "tp2":        sig.get("tp2"),
+        "R":          sig.get("R"),
+        "grade":      sig.get("grade"),
         "status":     "WAITING",
         "created_at": datetime.utcnow().strftime("%H:%M UTC"),
     }
@@ -338,6 +342,23 @@ def process_telegram_reply(
             key=lambda i: _pending_trades[i].get("expires_at", 0)
         )
         trade = _pending_trades[inst]
+
+        # Board alerts follow the Trading Machine's own limits and split the order in two
+        if trade.get("source") == "board":
+            from api import board_alerts, mcp_server
+            try:
+                if mcp_server._live is None:
+                    raise RuntimeError("live board not ready")
+                ok, msg = board_alerts.execute(trade, oanda_client, mcp_server._live)
+            except Exception as e:
+                ok, msg = False, f"execution error: {str(e)[:150]}. Please place it on the Trade page."
+            if ok:
+                register_active_trade(inst)
+                telegram_bot.send(msg)
+            else:
+                telegram_bot.send(f"*Trade not placed* — {inst.replace('_','/')} {trade['direction']}\nReason: {msg}")
+            clear_pending_trade(inst)
+            return ok
 
         # Re-run safety checks before executing
         sig_stub = {

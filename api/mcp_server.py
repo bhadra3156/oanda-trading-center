@@ -10,6 +10,11 @@ Also runs the background loop: 4H snapshot, Telegram alerts, keep-awake ping.
 """
 import os, json, hmac, asyncio, logging, time, urllib.request
 from datetime import datetime, timezone
+try:
+    from zoneinfo import ZoneInfo
+    _LONDON = ZoneInfo("Europe/London")
+except Exception:
+    _LONDON = timezone.utc
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
@@ -154,11 +159,12 @@ def _ping_self():
 
 
 async def live_loop(telegram):
-    """Every 5 min: keep the free Render server awake; after each 4H close: rebuild the board,
-    alert new A/B setups on Telegram; nudge open trades at +1R to move the stop to breakeven."""
+    """Every 5 min: keep the free Render server awake; after each 4H close: rebuild the board and
+    alert new A/B setups by the Trading Machine's rules (YES places them); nudge open trades at +1R
+    to move the stop to breakeven."""
     loop = asyncio.get_running_loop()
     await asyncio.sleep(45)
-    seen_close, last_grades, be_sent = None, {}, set()
+    seen_close, last_grades, be_sent = None, {}, set()   # last_grades: inst -> (grade, dir) at the previous close
     alerts_on = os.getenv("BOARD_ALERTS", "on").lower() != "off"
     while True:
         try:
@@ -168,22 +174,26 @@ async def live_loop(telegram):
                 due = (datetime.now(timezone.utc) - last_close).total_seconds() > 120
                 if due and last_close.isoformat() != seen_close:
                     board = await loop.run_in_executor(None, lambda: _live.board(refresh=True, min_age=0))
-                    first = seen_close is None
                     seen_close = last_close.isoformat()
-                    lines = []
-                    for inst, m in board["markets"].items():
-                        g = (m or {}).get("grade") or {}
-                        key = (g.get("grade"), g.get("dir"))
-                        if g.get("grade") in ("A", "B") and last_grades.get(inst) != key and not first:
-                            rd = m.get("read", {})
-                            lines.append(f"{'🟢' if g['dir'] == 'long' else '🔴'} *{_pretty(inst)}* {g['dir'].upper()} — grade *{g['grade']}* "
-                                         f"(score {g['net']:+d}) · price {rd.get('price')} · ATR {rd.get('atr')}")
-                        last_grades[inst] = key
-                    # 4H setup messages switched off: Telegram trade alerts now come
-                    # only from daily-trend flips (api/daily_trend.py).
-                    if lines and alerts_on and os.getenv("H4_SETUP_ALERTS", "off").lower() == "on":
-                        telegram.send("📊 *New 4H setups* (Trading Machine rules)\n" + "\n".join(lines) +
-                                      "\n\nCheck the chart, then size it in the Trading Machine.")
+                    # Board alerts: the Trading Machine's grades, plan and risk limits (api/board_alerts.py).
+                    # Only within 30 min of the candle close, so a server restart mid-candle does not re-send.
+                    fresh_close = (datetime.now(timezone.utc) - last_close).total_seconds() < 1800
+                    if alerts_on:
+                        try:
+                            from api import board_alerts
+                            from api.auto_trader import add_pending_trade, get_correlation_adjustment
+                            try:
+                                from api.news_check import check_news_blackout as _news
+                            except Exception:
+                                _news = None
+                            label = "4H close " + last_close.astimezone(_LONDON).strftime("%H:%M") + " London"
+                            sent = await loop.run_in_executor(None, lambda: board_alerts.run_after_close(
+                                board, _oanda, _live, telegram, last_grades, news_check=_news,
+                                corr_adjust=get_correlation_adjustment, add_pending=add_pending_trade,
+                                close_label=label, dry=not fresh_close))
+                            logger.info(f"[live] board alerts {seen_close}: {sent}")
+                        except Exception as e:
+                            logger.warning(f"[live] board alerts failed: {e}")
                 # breakeven nudges
                 if alerts_on:
                     trades = await loop.run_in_executor(None, _oanda.get_open_trades)

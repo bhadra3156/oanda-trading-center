@@ -403,10 +403,23 @@ async def telegram_polling_loop():
 async def startup_event():
     asyncio.create_task(telegram_polling_loop())
     asyncio.create_task(mcp_server.live_loop(telegram))
-    asyncio.create_task(daily_trend.daily_trend_loop(
-        oanda, mcp_server._live, telegram, check_news_blackout,
-        check_correlation if CORRELATION_AVAILABLE else None))
+    # Daily-trend flip alerts were replaced by Board alerts (api/board_alerts.py) on 15 Dec 2026.
+    # Set DAILY_TREND_ALERTS=on on Render to bring them back alongside.
+    if os.getenv("DAILY_TREND_ALERTS", "off").lower() == "on":
+        asyncio.create_task(daily_trend.daily_trend_loop(
+            oanda, mcp_server._live, telegram, check_news_blackout,
+            check_correlation if CORRELATION_AVAILABLE else None))
     logger.info("Auto-trader background task launched")
+
+
+# ── BOARD ALERTS STATUS (read-only) ──────────────────────────────────────────
+@app.get("/api/board-alerts")
+async def board_alerts_status():
+    from api import board_alerts as ba
+    return {"ok": True, "enabled": os.getenv("BOARD_ALERTS", "on").lower() != "off",
+            "settings": {"riskPct": ba.RISK_PCT, "dailyPct": ba.DAILY_PCT, "weeklyPct": ba.WEEKLY_PCT,
+                         "maxOpen": ba.MAX_OPEN, "replyMinutes": ba.REPLY_MIN},
+            "dailyTrendAlerts": os.getenv("DAILY_TREND_ALERTS", "off").lower() == "on", **ba.STATUS}
 
 
 # ── PLACE ORDER (manual) ──────────────────────────────────────────────────────
