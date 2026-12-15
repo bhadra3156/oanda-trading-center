@@ -441,6 +441,15 @@ async def _maybe_start_backtest():
         if not (r.get("version") == rs.VERSION and r.get("status") in ("done", "running") and not stale):
             _backtest_proc = subprocess.Popen([_sys.executable, "-m", "api.research"])
             logger.info(f"Strategy research started (pid {_backtest_proc.pid})")
+            return
+        # round 3: Raschke setups + wider-universe trend
+        from api import raschke as rk
+        row = await asyncio.get_running_loop().run_in_executor(None, lambda: bt.kv_get(rk.KEY))
+        q = (row or {}).get("value") or {}
+        stale = q.get("status") == "running" and q.get("startedAt", "") < _PROCESS_START
+        if not (q.get("version") == rk.VERSION and q.get("status") in ("done", "running") and not stale):
+            _backtest_proc = subprocess.Popen([_sys.executable, "-m", "api.raschke"])
+            logger.info(f"Raschke research started (pid {_backtest_proc.pid})")
     except Exception as e:
         logger.warning(f"Board backtest not started: {e}")
 
@@ -504,6 +513,40 @@ async def research_results():
             f"{x['test'].get('avgR')}/{x['test'].get('profitFactor')}/{x['test'].get('trades')}" for x in st["allSettings"]))
         L.append("  PER MARKET TEST (n / win% / avgR / totalR / PF): " + " | ".join(
             f"{m} {x['trades']}/{x['winRate']}/{x['avgR']}/{x['totalR']}/{x['profitFactor']}" for m, x in st["perMarketTest"].items()))
+    return PlainTextResponse("\n".join(L))
+
+
+@app.get("/api/research/raschke")
+async def raschke_results():
+    """Plain-text summary of research round 3 (read-only)."""
+    from fastapi.responses import PlainTextResponse
+    from api import board_backtest as bt, raschke as rk
+    row = await asyncio.get_running_loop().run_in_executor(None, lambda: bt.kv_get(rk.KEY))
+    v = (row or {}).get("value") or {}
+    if not v:
+        return PlainTextResponse("No result yet.")
+    L = [f"ROUND 3 {v.get('version')} | status {v.get('status')} | {v.get('progress', '')} | started {v.get('startedAt')} | finished {v.get('finishedAt')}"]
+    if v.get("error"):
+        L.append("ERROR: " + v["error"])
+    if v.get("markets"):
+        L.append(f"MARKETS ({len(v['markets'])}): {', '.join(v['markets'])}")
+        L.append(f"NOT OFFERED ON THIS ACCOUNT: {', '.join(v.get('missing', [])) or 'none'}")
+        L.append(f"SHORT-TERM MARKETS (spread <= 6% of daily ATR, {len(v.get('shortTermMarkets', []))}): {', '.join(v.get('shortTermMarkets', []))}")
+        L.append(f"RISK: {v.get('risk')}")
+    for r in v.get("results", []):
+        L.append("")
+        L.append(f"=== {r['strategy']} | PASS: {'YES' if r['pass'] else 'NO'} | {r['checks']}")
+        L.append(f"  2013-2026: {r['full']}")
+        for b, x in r.get("blocks", {}).items():
+            L.append(f"  {b}: {x}")
+        if "accounts" in r:
+            L.append(f"  markets profitable: {r['marketsProfitable']}")
+            for a in r["accounts"]:
+                L.append(f"  ACCOUNT £{a['startGBP']:.0f} (2023-26): end £{a['endGBP']} ({a['returnPct']}%), max DD {a['maxDrawdownPct']}%, "
+                         f"{a['tradesTaken']} trades, skipped {a['skipped']}")
+            L.append("  PER MARKET (n/avgR/PF): " + " | ".join(f"{m} {x['n']}/{x['avgR']}/{x['PF']}" for m, x in r["perMarket"].items()))
+        else:
+            L.append(f"  max DD at 10% vol {r.get('maxDrawdownPctAt10Vol')}%, equity x{r.get('endEquityAt10Vol')}, markets {r.get('markets')}")
     return PlainTextResponse("\n".join(L))
 
 
