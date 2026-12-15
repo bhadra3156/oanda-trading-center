@@ -415,6 +415,7 @@ async def startup_event():
 
 # ── BOARD BACKTEST: runs once per rules version, as a low-priority child process ──
 _backtest_proc = None
+_PROCESS_START = datetime.utcnow().isoformat()
 
 
 async def _maybe_start_backtest():
@@ -425,7 +426,8 @@ async def _maybe_start_backtest():
         from api import board_backtest as bt
         row = await asyncio.get_running_loop().run_in_executor(None, bt.kv_get)
         v = (row or {}).get("value") or {}
-        stale_run = v.get("status") == "running" and v.get("startedAt", "") < (datetime.utcnow() - timedelta(hours=3)).isoformat()
+        # a run started before this server process began was killed by the restart: start again
+        stale_run = v.get("status") == "running" and v.get("startedAt", "") < _PROCESS_START
         if v.get("version") == bt.VERSION and v.get("status") in ("done", "running") and not stale_run:
             return
         import subprocess, sys as _sys
@@ -433,6 +435,30 @@ async def _maybe_start_backtest():
         logger.info(f"Board backtest started (pid {_backtest_proc.pid})")
     except Exception as e:
         logger.warning(f"Board backtest not started: {e}")
+
+
+@app.get("/api/backtest/board")
+async def board_backtest_results():
+    """Plain-text summary of the Board backtest (read-only)."""
+    from fastapi.responses import PlainTextResponse
+    from api import board_backtest as bt
+    row = await asyncio.get_running_loop().run_in_executor(None, bt.kv_get)
+    v = (row or {}).get("value") or {}
+    if not v:
+        return PlainTextResponse("No backtest result yet.")
+    if v.get("status") != "done":
+        return PlainTextResponse(f"Backtest {v.get('status')}: {v.get('progress') or v.get('error')} (started {v.get('startedAt')})")
+    L = [f"BOARD BACKTEST {v['version']} | {v['period']['from']} to {v['period']['to']} | finished {v['finishedAt'][:16]}",
+         "RULES: " + v["rules"], "EDGE (every new A setup):"]
+    L += [f"  {k}: {x}" for k, x in v["edge"].items()]
+    L.append("ACCOUNT (GBP, live limits):")
+    L += [f"  {k}: {x}" for k, x in v["account"].items()]
+    L.append("PER MARKET (trades / win% / avgR / totalR / PF / maxDD R):")
+    for m, s in sorted(v["perMarket"].items(), key=lambda kv: -kv[1].get("totalR", 0)):
+        L.append(f"  {m}: {s['trades']} / {s['winRate']} / {s['avgR']} / {s['totalR']} / {s['profitFactor']} / {s['maxDrawdownR']}")
+    L.append("SPREAD COST USED: " + ", ".join(f"{k} {x}" for k, x in v.get("spreadCost", {}).items()))
+    L.append("CAVEATS: " + " | ".join(v.get("caveats", [])))
+    return PlainTextResponse("\n".join(L))
 
 
 # ── BOARD ALERTS STATUS (read-only) ──────────────────────────────────────────
