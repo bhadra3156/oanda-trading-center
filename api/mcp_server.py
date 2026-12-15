@@ -56,6 +56,10 @@ TOOLS = [
      "description": "OANDA account balance, NAV, margin, open trades (with stop/target) and recent closed trades. Read-only.",
      "inputSchema": {"type": "object", "properties": {"closed": {"type": "integer", "minimum": 1, "maximum": 500, "description": "How many recent closed trades to include (default 100)."}}, "additionalProperties": False},
      "annotations": dict(RO, title="Account and trades")},
+    {"name": "get_backtest",
+     "description": "Latest backtest of the Board's A-grade setups (the live alert rules) on OANDA 4H history: status/progress while running, then win rate, average R, drawdown, per-market results and a simulated account. Read-only.",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+     "annotations": dict(RO, title="Board backtest results")},
 ]
 
 
@@ -73,6 +77,10 @@ def _run_tool(name, args):
         except Exception:
             pass
         return snap
+    if name == "get_backtest":
+        from api import board_backtest
+        row = board_backtest.kv_get()
+        return {"kind": "otm-backtest", "result": (row or {}).get("value"), "updatedAt": (row or {}).get("updated_at")}
     raise KeyError(name)
 
 

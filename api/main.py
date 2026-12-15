@@ -5,7 +5,7 @@ Mode 1 Semi-Auto Trading: Signal → Telegram YES/NO → Execute
 """
 import os, re, hmac, asyncio, logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -410,6 +410,29 @@ async def startup_event():
             oanda, mcp_server._live, telegram, check_news_blackout,
             check_correlation if CORRELATION_AVAILABLE else None))
     logger.info("Auto-trader background task launched")
+    asyncio.create_task(_maybe_start_backtest())
+
+
+# ── BOARD BACKTEST: runs once per rules version, as a low-priority child process ──
+_backtest_proc = None
+
+
+async def _maybe_start_backtest():
+    """Start the Board backtest after a deploy if this version has no finished result yet."""
+    global _backtest_proc
+    await asyncio.sleep(90)                       # let the server settle first
+    try:
+        from api import board_backtest as bt
+        row = await asyncio.get_running_loop().run_in_executor(None, bt.kv_get)
+        v = (row or {}).get("value") or {}
+        stale_run = v.get("status") == "running" and v.get("startedAt", "") < (datetime.utcnow() - timedelta(hours=3)).isoformat()
+        if v.get("version") == bt.VERSION and v.get("status") in ("done", "running") and not stale_run:
+            return
+        import subprocess, sys as _sys
+        _backtest_proc = subprocess.Popen([_sys.executable, "-m", "api.board_backtest"])
+        logger.info(f"Board backtest started (pid {_backtest_proc.pid})")
+    except Exception as e:
+        logger.warning(f"Board backtest not started: {e}")
 
 
 # ── BOARD ALERTS STATUS (read-only) ──────────────────────────────────────────
