@@ -130,6 +130,15 @@ def test_no_offer_when_locked_or_paused():
     assert ba.run_after_close(board(), oa, FakeLive(PX), tg, last, dry=True, now=NOW) == [] and last["XAU_USD"] == ("A", "long")
 
 
+def test_b_setups_do_not_alert_by_default():
+    b_read = dict(STRONG_BULL, htf="Bearish", trend="Bullish")      # HTF disagrees: max grade B
+    s = ba.machine_score(b_read, "XAU_USD")
+    assert s["grade"] in ("B", "C")
+    oa, tg = FakeOanda(balance=10000), FakeTG()
+    assert ba.GRADES == ("A",)
+    assert ba.run_after_close(board(b_read), oa, FakeLive(PX), tg, {}, add_pending=lambda *a: None, now=NOW) == []
+
+
 def test_max_open_alerts_without_offer():
     opens = [{"instrument": i, "currentUnits": "1", "price": "1", "stopLossOrder": {"price": "1"}} for i in ("EUR_USD", "GBP_USD", "USD_JPY")]
     oa, tg, pend = FakeOanda(balance=10000, open_trades=opens), FakeTG(), []

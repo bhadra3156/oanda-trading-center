@@ -18,6 +18,7 @@ Settings (Render environment variables, all optional):
   BOARD_WEEKLY_PCT    10       weekly loss limit, % of balance (resets Monday 00:00 London)
   BOARD_MAX_OPEN      3        maximum open trades
   BOARD_REPLY_MIN     30       minutes a YES stays valid
+  BOARD_GRADES        A        grades that alert: "A" or "A,B"
 """
 import os, math, logging
 from datetime import datetime, timezone, timedelta
@@ -43,6 +44,8 @@ DAILY_PCT = _env_num("BOARD_DAILY_PCT", 6)
 WEEKLY_PCT = _env_num("BOARD_WEEKLY_PCT", 10)
 MAX_OPEN = int(_env_num("BOARD_MAX_OPEN", 3))
 REPLY_MIN = int(_env_num("BOARD_REPLY_MIN", 30))
+# Which grades alert: "A" (default, set 15 Dec 2026 at the user's request) or "A,B"
+GRADES = tuple(g.strip().upper() for g in os.getenv("BOARD_GRADES", "A").split(",") if g.strip())
 MOVE_LIMIT_R = 0.3
 STATUS = {"version": "board-alerts-1", "lastRun": None, "lastSent": [], "lastGrades": {}, "lock": None}          # YES is refused if price has moved more than 0.3R from the alert's entry
 
@@ -322,11 +325,11 @@ def _fmt(x, inst):
 
 
 def new_setups(scores, last):
-    """Markets whose grade is A/B now and was not the same grade+direction at the previous 4H close."""
+    """Markets whose grade is in GRADES now and was not the same grade+direction at the previous 4H close."""
     out = []
     for inst, sc in scores.items():
         key = (sc["grade"], sc["dir"])
-        if sc["grade"] in ("A", "B") and last.get(inst) != key:
+        if sc["grade"] in GRADES and last.get(inst) != key:
             out.append(inst)
     return out
 
