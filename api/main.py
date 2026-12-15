@@ -491,6 +491,11 @@ async def research_results():
         L.append(f"  TRAIN: {st['train']}")
         L.append(f"  TEST : {st['test']}")
         L.append(f"  markets profitable in test: {st['marketsProfitable']} of {len(st['perMarketTest'])}")
+        for cv, x in (st.get("costViews") or {}).items():
+            t = x["test"]; a6 = x["account706"]
+            L.append(f"  COSTS {cv}: chosen {x['chosen']} pass {'YES' if x['pass'] else 'NO'} | test n {t.get('trades')} avgR {t.get('avgR')} "
+                     f"PF {t.get('profitFactor')} tStat {t.get('tStat')} | train avgR {x['train'].get('avgR')} PF {x['train'].get('profitFactor')} | "
+                     f"markets+ {x['marketsProfitable']} | £706 -> £{a6['endGBP']} DD {a6['maxDrawdownPct']}%")
         for a in st["accounts"]:
             L.append(f"  ACCOUNT £{a['startGBP']:.0f}: end £{a['endGBP']} ({a['returnPct']}%, {a['annualPct']}%/yr), max DD {a['maxDrawdownPct']}%, "
                      f"{a['tradesTaken']} trades, skipped {a['skipped']}, tradable: {', '.join(a['marketsTradable'])}")

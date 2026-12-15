@@ -29,7 +29,7 @@ import os, sys, json, time, math, logging
 from datetime import datetime, timezone, timedelta
 
 logger = logging.getLogger("research")
-VERSION = "research-daily-1"
+VERSION = "research-daily-2"
 KEY = "research_daily"
 DATA_FROM = datetime(2013, 1, 1, tzinfo=timezone.utc)
 H4_FROM = datetime(2018, 9, 1, tzinfo=timezone.utc)
@@ -216,11 +216,33 @@ def s4_trend_board(inst, d, h4, k=3):
 
 
 # ───────────────────────── evaluation ─────────────────────────
-def add_costs(trades, spreads):
+# Cost views (v2, 15 Dec 2026): v1 charged a flat 3% a year both ways, which proved decisive for trades held
+# for weeks. OANDA's real financing depends on market and direction (it can be earned), so every result is now
+# shown under four financing views; "oanda" (today's OANDA long/short rates for each market) is the main one.
+COST_VIEWS = ("oanda", "none", "1.5%", "3%")
+MAIN_VIEW = "oanda"
+FINANCING = {}            # inst -> {"long": annual rate, "short": annual rate}; negative = you pay
+
+
+def fin_rate(inst, sg, view):
+    """Annual financing COST rate (positive = you pay) for a position."""
+    if view == "none":
+        return 0.0
+    if view == "1.5%":
+        return 0.015
+    if view == "3%":
+        return 0.03
+    f = FINANCING.get(inst)
+    if not f:
+        return 0.03
+    return -(f["long"] if sg == 1 else f["short"])
+
+
+def add_costs(trades, spreads, view=MAIN_VIEW):
     for tr in trades:
         days = max(0.0, (tr["xt"] - tr["t"]).total_seconds() / 86400)
         gross = (tr["exit"] - tr["entry"]) * tr["sg"] / tr["R"]
-        cost = (spreads.get(tr["inst"], 0.0) + FIN_RATE / 365 * days * abs(tr["entry"])) / tr["R"]
+        cost = (spreads.get(tr["inst"], 0.0) + fin_rate(tr["inst"], tr["sg"], view) / 365 * days * abs(tr["entry"])) / tr["R"]
         tr["days"], tr["grossR"], tr["r"] = round(days, 1), gross, gross - cost
     return trades
 
@@ -299,13 +321,26 @@ def account_sim(trades, data, inst_info, start_gbp):
 
 
 def evaluate(name, grid, make, insts, data, spreads, inst_info, train_from=None):
-    """Run every setting; choose on TRAIN by t-stat; judge the chosen one on TEST."""
-    rows = []
+    """Generate each setting's trades once, then judge them under every cost view."""
+    raw = []
     for label, params in grid:
         trades = []
         for inst in insts:
             trades += make(inst, params)
-        add_costs(trades, spreads)
+        raw.append((label, trades))
+    views = {v: evaluate_view(name, raw, insts, data, spreads, inst_info, train_from, v) for v in COST_VIEWS}
+    main = dict(views[MAIN_VIEW])
+    main["costViews"] = {v: {"chosen": r["chosen"], "pass": r["pass"], "test": r["test"], "train": r["train"],
+                             "marketsProfitable": r["marketsProfitable"], "account706": r["accounts"][0]}
+                         for v, r in views.items()}
+    return main
+
+
+def evaluate_view(name, raw, insts, data, spreads, inst_info, train_from, view):
+    """Choose on TRAIN by t-stat; judge the chosen one on TEST."""
+    rows = []
+    for label, trades0 in raw:
+        trades = add_costs([dict(t) for t in trades0], spreads, view)
         tr = [t for t in trades if t["t"] < TEST_FROM and (train_from is None or t["t"] >= train_from)]
         te = [t for t in trades if t["t"] >= TEST_FROM]
         rows.append({"setting": label, "train": stats([t["r"] for t in sorted(tr, key=lambda x: x["t"])]),
@@ -346,6 +381,9 @@ def run(client, account_id, spreads, progress=None, now=None, with_s4=True, save
         client.request(r)
         for x in r.response.get("instruments", []):
             inst_info[x["name"]] = {"min": float(x.get("minimumTradeSize", 1)), "prec": int(x.get("tradeUnitsPrecision", 0))}
+            fin = x.get("financing") or {}
+            if "longRate" in fin and "shortRate" in fin:
+                FINANCING[x["name"]] = {"long": float(fin["longRate"]), "short": float(fin["shortRate"])}
     except Exception as e:
         logger.warning(f"instrument sizes unavailable, assuming whole units: {e}")
     data = {}
@@ -354,7 +392,9 @@ def run(client, account_id, spreads, progress=None, now=None, with_s4=True, save
         if progress: progress(f"daily history {inst} ({k + 1}/{len(insts)}): {len(data[inst]['d'])} days from {data[inst]['d'][0]['t'].date() if data[inst]['d'] else '-'}")
     result = {"version": VERSION, "status": "running", "finishedAt": None,
               "split": {"trainBefore": TEST_FROM.date().isoformat(), "testTo": now.date().isoformat()},
-              "costs": {"spread": "one current typical spread per round trip", "financing": f"{FIN_RATE:.0%} a year of position value"},
+              "costs": {"spread": "one current typical spread per round trip",
+                        "financing": "main view: today's OANDA long/short financing rates per market; also none, 1.5%, 3% a year",
+                        "oandaRatesToday": FINANCING},
               "sizing": {"riskPct": RISK_PCT, "openRiskCapPct": HEAT_CAP_PCT, "minimumSizes": inst_info},
               "passMarks": PASS, "history": {i: (data[i]["d"][0]["t"].date().isoformat() if data[i]["d"] else None) for i in insts},
               "strategies": []}
