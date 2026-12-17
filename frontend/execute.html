@@ -138,7 +138,7 @@ function analysis(){
   }
   if(S.acct){
     var bal=+S.acct.balance, ma=+S.acct.marginAvailable;
-    if(T.r && bal) { var pc=(out.riskNow||T.r)/bal*100; if(pc>3.05) out.warns.push('Risk is '+pc.toFixed(2)+'% of your live balance (£'+bal.toFixed(2)+') — above your 3% rule. Your Trading Machine balance may be out of date.'); }
+    if(T.r && bal) { var pc=(out.riskNow||T.r)/bal*100; if(pc>15.05) out.warns.push('Risk is '+pc.toFixed(2)+'% of your live balance (£'+bal.toFixed(2)+') — above your 15% limit. Your Trading Machine balance may be out of date.'); }
     if(bal && ma/bal<0.1) out.warns.push('Margin available is under 10% of balance.');
   }
   if(S.stale) out.warns.push('This ticket is more than '+MAX_AGE_MIN+' minutes old. Re-check the chart.');

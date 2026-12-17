@@ -56,18 +56,18 @@ def refused(o, *a):
 
 def test_the_360_oz_order_is_refused():
     msg = refused(oanda(), "XAU_USD", -360, 3715.24643, 3592.10929)
-    assert "could lose" in msg and "£21.08" in msg
+    assert "could lose" in msg and "£105.38" in msg
     assert "margin" in refused(oanda(balance=1e6), "XAU_USD", -360, 3715.24643, 3592.10929)
 
 
 @pytest.mark.parametrize("inst", list(M))
 @pytest.mark.parametrize("side", ["BUY", "SELL"])
-@pytest.mark.parametrize("pct", [.5, 1, 3, 5])
+@pytest.mark.parametrize("pct", [.5, 1, 3, 15, 50])
 def test_calculator_never_exceeds_the_risk_and_its_orders_pass(inst, side, pct):
     o = oanda(balance=20000, nav=20000, free=1e7)
     c = PositionCalculator(o).calculate(inst, side, pct)
     dist = abs(c["entry"] - c["stop_loss"]); loss = c["units"] * dist * FX[inst[-3:]]        # worked out separately
-    want = 20000 * min(pct, 2.9) / 100
+    want = 20000 * min(pct, 14.55) / 100
     step = 10 ** -M[inst][3] * dist * FX[inst[-3:]]
     assert want - step - .01 <= loss <= want + .01 and not c["blocked"]
     o.place_order_with_levels(inst, c["units"] if side == "BUY" else -c["units"], c["stop_loss"], c["take_profit"])
@@ -86,9 +86,9 @@ def test_small_account_gold_is_blocked_or_tenths():
 
 
 def test_risk_limit_counts_trades_already_open():
-    o = oanda(free=500); o.place_order_with_levels("XAU_USD", .5, 3631.52, 3750)             # about £15
-    t = {"instrument": "XAU_USD", "currentUnits": "0.5", "price": "3670.52", "stopLossOrder": {"price": "3631.52"}}
-    assert "already at risk" in refused(oanda(free=500, trades=[t]), "XAU_USD", .5, 3631.52, 3750)
+    o = oanda(free=500); o.place_order_with_levels("XAU_USD", 2, 3631.52, 3750)              # about £61
+    t = {"instrument": "XAU_USD", "currentUnits": "2", "price": "3670.52", "stopLossOrder": {"price": "3631.52"}}
+    assert "already at risk" in refused(oanda(free=500, trades=[t]), "XAU_USD", 2, 3631.52, 3750)
     assert "no stop loss" in refused(oanda(free=500, trades=[{**t, "stopLossOrder": None}]), "XAU_USD", .1, 3631.52, 3750)
     o = oanda(free=500, trades=[{**t, "instrument": "CORN_USD"}]); o.place_order_with_levels("XAU_USD", .5, 3631.52, 3750)
 

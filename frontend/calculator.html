@@ -897,12 +897,12 @@ nav {
             <div class="control-group">
               <label class="control-label">Risk % of Account</label>
               <input type="range" class="risk-slider" id="risk-slider"
-                     min="0.5" max="3" step="0.5" value="1"
+                     min="0.5" max="15" step="0.5" value="1"
                      oninput="updateRiskDisplay(this.value)">
               <div class="risk-labels">
                 <span>0.5%</span>
                 <span id="risk-val-display" style="color:var(--blue);font-weight:600">1%</span>
-                <span>3%</span>
+                <span>15%</span>
               </div>
             </div>
             <div class="control-group">
@@ -1173,7 +1173,7 @@ function updateRiskAmount() {
   if (bal > 0) {
     const risk = Math.min(bal, parseFloat(state.account.NAV || bal)) * (state.riskPct / 100);
     document.getElementById('risk-amount-display').textContent = sym(state.account.currency) + fmt(risk);
-    const pct = (state.riskPct / 3) * 100;
+    const pct = (state.riskPct / 15) * 100;
     const fill = document.getElementById('risk-fill');
     fill.style.width = pct + '%';
     fill.style.background = pct > 80 ? 'var(--red)' : pct > 60 ? 'var(--gold)' : 'var(--green)';

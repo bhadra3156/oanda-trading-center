@@ -4,16 +4,19 @@ Order guard: the single source of truth for trade size, price decimals and order
 Every order goes through check_order() inside OandaClient.place_order_with_levels, whichever
 page, alert or task sends it. If anything needed for the check is missing, the order is REFUSED.
 
-  MAX_RISK_PCT   3   most one market may lose at its stops, as % of account balance (this order
+  MAX_RISK_PCT   15  (set by the user, 17 Dec 2026; lower it on Render with MAX_RISK_PCT) most one market may lose at its stops, as % of account balance (this order
                      plus open trades already held in the same market and direction)
 """
-import time, logging
+import os, time, logging
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 import oandapyV20.endpoints.accounts as accounts
 import oandapyV20.endpoints.pricing as pricing
 
 logger = logging.getLogger(__name__)
-MAX_RISK_PCT = 3.0
+try:
+    MAX_RISK_PCT = min(15.0, max(0.1, float(os.getenv("MAX_RISK_PCT", "15"))))
+except ValueError:
+    MAX_RISK_PCT = 3.0                                # unreadable setting: fall back to the cautious limit
 SPEC_TTL = 3600
 
 

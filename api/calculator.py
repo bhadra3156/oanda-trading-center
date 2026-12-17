@@ -22,8 +22,8 @@ class PositionCalculator:
     def calculate(self, instrument, direction, risk_percent=1.0):
         if direction not in ("BUY", "SELL"):
             raise ValueError("Direction must be BUY or SELL")
-        # At the cap, size for 2.9% so a small price move before you confirm does not trip the 3% check
-        risk_percent = min(max(float(risk_percent), 0.1), MAX_RISK_PCT - 0.1)
+        # At the cap, size slightly under it so a small price move before you confirm does not trip the check
+        risk_percent = min(max(float(risk_percent), 0.1), MAX_RISK_PCT * 0.97)
         buy = direction == "BUY"
         spec, q = self.client.market.spec(instrument), self.client.market.quote(instrument)
         acc = self.client.get_account_summary()
