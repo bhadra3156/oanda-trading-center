@@ -897,12 +897,12 @@ nav {
             <div class="control-group">
               <label class="control-label">Risk % of Account</label>
               <input type="range" class="risk-slider" id="risk-slider"
-                     min="0.5" max="5" step="0.5" value="1"
+                     min="0.5" max="3" step="0.5" value="1"
                      oninput="updateRiskDisplay(this.value)">
               <div class="risk-labels">
                 <span>0.5%</span>
                 <span id="risk-val-display" style="color:var(--blue);font-weight:600">1%</span>
-                <span>5%</span>
+                <span>3%</span>
               </div>
             </div>
             <div class="control-group">
@@ -1095,6 +1095,9 @@ const INSTRUMENTS = [
   {id:'UK100_GBP', name:'UK100',  cat:'Index'},
 ];
 
+const CURS = {GBP:'\u00a3',USD:'$',EUR:'\u20ac'};
+const sym = c => CURS[c] || (c ? c + ' ' : '\u00a3');
+
 let state = {
   instrument: null,
   direction:  'BUY',
@@ -1168,9 +1171,9 @@ function updateRiskDisplay(val) {
 function updateRiskAmount() {
   const bal = parseFloat(state.account.balance || 0);
   if (bal > 0) {
-    const risk = bal * (state.riskPct / 100);
-    document.getElementById('risk-amount-display').textContent = '$' + fmt(risk);
-    const pct = (state.riskPct / 5) * 100;
+    const risk = Math.min(bal, parseFloat(state.account.NAV || bal)) * (state.riskPct / 100);
+    document.getElementById('risk-amount-display').textContent = sym(state.account.currency) + fmt(risk);
+    const pct = (state.riskPct / 3) * 100;
     const fill = document.getElementById('risk-fill');
     fill.style.width = pct + '%';
     fill.style.background = pct > 80 ? 'var(--red)' : pct > 60 ? 'var(--gold)' : 'var(--green)';
@@ -1310,16 +1313,20 @@ function renderResults(c) {
   document.getElementById('r-sl-pips').textContent = c.sl_pips + ' pips away';
   document.getElementById('r-tp-pips').textContent = c.tp_pips + ' pips away';
   document.getElementById('r-units').textContent  = c.units.toLocaleString();
-  document.getElementById('r-risk').textContent   = '$' + fmt(c.risk_amount);
+  document.getElementById('r-risk').textContent   = sym(c.currency) + fmt(c.risk_amount);
   document.getElementById('r-rr').textContent     = c.rr_ratio + ':1';
   document.getElementById('r-sl-p').textContent   = c.sl_pips + 'p';
   document.getElementById('r-tp-p').textContent   = c.tp_pips + 'p';
-  document.getElementById('r-margin').textContent = '$' + fmt(c.margin_required);
+  document.getElementById('r-margin').textContent = sym(c.currency) + fmt(c.margin_required);
 
   // Trade button
   const btn = document.getElementById('trade-btn');
-  btn.disabled = false;
-  if (isBuy) {
+  btn.disabled = !!c.blocked;
+  if (c.blocked) {
+    btn.className = 'trade-btn ' + (isBuy ? 'buy' : 'sell');
+    btn.textContent = c.warning;
+    showToast('error', c.warning);
+  } else if (isBuy) {
     btn.className = 'trade-btn buy';
     btn.innerHTML = `BUY BUY ${c.units.toLocaleString()} units of ${state.instrument.replace('_','/')}`;
   } else {
@@ -1358,7 +1365,7 @@ async function fetchSignalForInstrument() {
 
 // ─── TRADE EXECUTION ──────────────────────────────────────────────────────────
 function confirmTrade() {
-  if (!state.result) return;
+  if (!state.result || state.result.blocked) return;
   const c   = state.result;
   const dir = state.direction;
   const inst = state.instrument.replace('_','/');
@@ -1393,7 +1400,7 @@ function confirmTrade() {
     </div>
     <div class="modal-row">
       <span class="modal-row-label">Risk Amount</span>
-      <span class="modal-row-value" style="color:var(--cyan)">$${fmt(c.risk_amount)}</span>
+      <span class="modal-row-value" style="color:var(--cyan)">${sym(c.currency)}${fmt(c.risk_amount)}</span>
     </div>
     <div class="modal-row">
       <span class="modal-row-label">R:R Ratio</span>
@@ -1520,14 +1527,14 @@ fetchNews();
     state._signalEntry = entry ? parseFloat(entry) : null;
     state._signalSL    = sl    ? parseFloat(sl)    : null;
     state._signalTP    = tp    ? parseFloat(tp)    : null;
-    state._signalUnits = units ? parseInt(units)   : null;
+    state._signalUnits = units ? parseFloat(units)   : null;
 
     // 5. Auto-trigger calculation after prices load
     setTimeout(async () => {
       await calculate();
 
       // 6. After calculation, override with signal's exact levels if available
-      if (state._signalSL && state._signalTP && state.result) {
+      if (state._signalSL && state._signalTP && state.result && !state.result.blocked) {
         state.result.stop_loss   = state._signalSL;
         state.result.take_profit = state._signalTP;
         document.getElementById('r-sl').textContent = state._signalSL.toFixed(5);

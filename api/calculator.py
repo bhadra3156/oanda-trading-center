@@ -1,148 +1,69 @@
 """
 Position Size Calculator
-Calculates exact trade size based on account balance and risk percentage.
-Never risk more than 5% of account.
+Size = money at risk / (stop distance x value of a 1.0 price move in the account currency).
+Exchange rates, size steps, decimals and margin rates come live from OANDA (see order_guard.py).
 """
 import logging
+from api.order_guard import MAX_RISK_PCT, floor_units, price_text
 logger = logging.getLogger(__name__)
 
-PIP_VALUES = {
-    "JPY":    {"pip": 0.01,    "pip_val_per_unit": 0.000091},
-    "XAU":    {"pip": 0.1,     "pip_val_per_unit": 0.1},
-    "XAG":    {"pip": 0.01,    "pip_val_per_unit": 0.01},
-    "XPD":    {"pip": 0.1,     "pip_val_per_unit": 0.1},
-    "BCO":    {"pip": 0.01,    "pip_val_per_unit": 0.01},
-    "WTICO":  {"pip": 0.01,    "pip_val_per_unit": 0.01},
-    "NATGAS": {"pip": 0.001,   "pip_val_per_unit": 0.001},
-    "CORN":   {"pip": 0.001,   "pip_val_per_unit": 0.001},
-    "SUGAR":  {"pip": 0.0001,  "pip_val_per_unit": 0.0001},
-    "WHEAT":  {"pip": 0.001,   "pip_val_per_unit": 0.001},
-    "SOYBN":  {"pip": 0.001,   "pip_val_per_unit": 0.001},
-    "SPX":    {"pip": 1.0,     "pip_val_per_unit": 1.0},
-    "NAS":    {"pip": 1.0,     "pip_val_per_unit": 1.0},
-    "UK1":    {"pip": 1.0,     "pip_val_per_unit": 1.0},
-    "DE3":    {"pip": 1.0,     "pip_val_per_unit": 1.0},
-    "DEFAULT":{"pip": 0.0001,  "pip_val_per_unit": 0.0001},
-}
+PIPS = {"JPY": 0.01, "XAU": 0.1, "XAG": 0.01, "XPD": 0.1, "BCO": 0.01, "WTICO": 0.01, "NATGAS": 0.001,
+        "CORN": 0.001, "SUGAR": 0.0001, "WHEAT": 0.001, "SOYBN": 0.001, "SPX": 1.0, "NAS": 1.0, "UK1": 1.0, "DE3": 1.0}
 
-def get_pip_info(instrument):
-    for key, val in PIP_VALUES.items():
-        if key != "DEFAULT" and key in instrument:
-            return val
-    return PIP_VALUES["DEFAULT"]
+
+def pip_size(instrument):                                           # display only, never used for sizing
+    return next((v for k, v in PIPS.items() if k in instrument), 0.0001)
+
 
 class PositionCalculator:
     def __init__(self, oanda_client):
         self.client = oanda_client
 
     def calculate(self, instrument, direction, risk_percent=1.0):
-        """
-        Calculate position size based on:
-        - Account balance
-        - Risk percentage (max 5%)
-        - ATR-based stop loss
-        """
-        # Cap risk at 5%
-        risk_percent = min(risk_percent, 5.0)
-        risk_percent = max(risk_percent, 0.1)
+        if direction not in ("BUY", "SELL"):
+            raise ValueError("Direction must be BUY or SELL")
+        # At the cap, size for 2.9% so a small price move before you confirm does not trip the 3% check
+        risk_percent = min(max(float(risk_percent), 0.1), MAX_RISK_PCT - 0.1)
+        buy = direction == "BUY"
+        spec, q = self.client.market.spec(instrument), self.client.market.quote(instrument)
+        acc = self.client.get_account_summary()
+        balance, free = float(acc["balance"]), float(acc["marginAvailable"])
+        nav = float(acc.get("NAV", balance))
+        entry = q["ask"] if buy else q["bid"]
 
-        # Get live price
-        price_data = self.client.get_live_price(instrument)
-        if not price_data:
-            return {"error": "Could not fetch live price"}
+        candles = self.client.get_candles(instrument, granularity="H4", count=30)
+        if len(candles) < 15:
+            raise ValueError("Not enough price history to set a stop")
+        trs = [max(c["high"] - c["low"], abs(c["high"] - candles[i - 1]["close"]), abs(c["low"] - candles[i - 1]["close"]))
+               for i, c in enumerate(candles[1:], 1)]
+        atr = sum(trs[-14:]) / 14
+        sg = 1 if buy else -1
+        sl = float(price_text(entry - sg * atr * 1.5, spec["dp"]))
+        tp = float(price_text(entry + sg * atr * 2.5, spec["dp"]))
+        sl_distance, tp_distance = abs(entry - sl), abs(tp - entry)
+        if sl_distance <= 0:
+            raise ValueError("Could not set a stop for this market")
 
-        entry = price_data["ask"] if direction=="BUY" else price_data["bid"]
-        bid   = price_data["bid"]
-        ask   = price_data["ask"]
-
-        # Get account balance
-        summary = self.client.get_account_summary()
-        balance = float(summary.get("balance", 0))
-        nav     = float(summary.get("NAV", balance))
-
-        if balance <= 0:
-            return {"error": "Could not fetch account balance"}
-
-        # Get H4 candles for ATR
-        try:
-            candles = self.client.get_candles(instrument, granularity="H4", count=30)
-            if len(candles) >= 15:
-                trs = [max(c["high"]-c["low"],
-                           abs(c["high"]-candles[i-1]["close"]),
-                           abs(c["low"]-candles[i-1]["close"]))
-                       for i,c in enumerate(candles[1:],1)]
-                atr = sum(trs[-14:])/14
-            else:
-                atr = entry * 0.002  # fallback 0.2% of price
-        except Exception:
-            atr = entry * 0.002
-
-        pip_info  = get_pip_info(instrument)
-        pip       = pip_info["pip"]
-
-        # SL = 1.5x ATR, TP = 2.5x ATR
-        sl_distance = atr * 1.5
-        tp_distance = atr * 2.5
-        sl_pips     = round(sl_distance / pip, 1)
-        tp_pips     = round(tp_distance / pip, 1)
-
-        if direction == "BUY":
-            sl_price = round(entry - sl_distance, 5)
-            tp_price = round(entry + tp_distance, 5)
-        else:
-            sl_price = round(entry + sl_distance, 5)
-            tp_price = round(entry - tp_distance, 5)
-
-        # Risk amount in account currency
-        risk_amount = nav * (risk_percent / 100)
-
-        # Position sizing
-        # Units = Risk Amount / (SL distance in price * pip value per unit)
-        # For forex: pip value ≈ $10 per standard lot (100,000 units) for USD pairs
-        # Simplified: units = risk_amount / sl_distance
-        # This gives approximate units based on price risk
-
-        if "JPY" in instrument:
-            pip_val_std = 1000  # approx per 100k units
-        elif "XAU" in instrument:
-            pip_val_std = 1.0
-        elif any(x in instrument for x in ["SPX","NAS","UK1","DE3"]):
-            pip_val_std = 1.0
-        else:
-            pip_val_std = 10.0  # per standard lot
-
-        # Units = (Risk / SL_pips) / pip_value_per_unit * 10000
-        raw_units = (risk_amount / sl_pips) / pip_val_std * 10000
-        units     = max(1, int(raw_units))
-
-        # Min/max limits
-        min_units = {"XAU_USD":1,"XAG_USD":1,"XPD_USD":1}.get(instrument, 1)
-        units     = max(units, min_units)
-
-        rr_ratio  = round(tp_distance / sl_distance, 2)
-
-        # Margin estimate (rough)
-        margin_rate = 0.05  # 5% margin requirement estimate
-        margin_required = units * entry * margin_rate
-
+        budget = max(0.0, min(nav, balance)) * risk_percent / 100
+        per_unit, margin_unit = sl_distance * q["loss"], entry * q["value"] * spec["margin"]
+        units = floor_units(budget / per_unit, spec["prec"])
+        warning = None
+        if units < spec["min"]:
+            units = 0
+            warning = (f"Too big for your risk limit: the smallest size, {spec['min']:g}, could lose "
+                       f"{spec['min'] * per_unit:,.2f} and your limit is {budget:,.2f}.")
+        elif units * margin_unit > free:
+            warning = f"Not enough free margin: this needs about {units * margin_unit:,.2f} and you have {free:,.2f}."
+        pip = pip_size(instrument)
         return {
-            "instrument":       instrument,
-            "direction":        direction,
-            "balance":          round(balance, 2),
-            "nav":              round(nav, 2),
-            "risk_percent":     risk_percent,
-            "risk_amount":      round(risk_amount, 2),
-            "entry":            round(entry, 5),
-            "bid":              round(bid, 5),
-            "ask":              round(ask, 5),
-            "stop_loss":        sl_price,
-            "take_profit":      tp_price,
-            "sl_pips":          sl_pips,
-            "tp_pips":          tp_pips,
-            "sl_distance":      round(sl_distance, 5),
-            "tp_distance":      round(tp_distance, 5),
-            "units":            units,
-            "rr_ratio":         rr_ratio,
-            "atr":              round(atr, 5),
-            "margin_required":  round(margin_required, 2),
+            "instrument": instrument, "direction": direction, "currency": acc.get("currency", ""),
+            "balance": round(balance, 2), "nav": round(nav, 2), "risk_percent": round(risk_percent, 2),
+            "risk_amount": round(units * per_unit, 2), "risk_budget": round(budget, 2),
+            "entry": entry, "bid": q["bid"], "ask": q["ask"], "stop_loss": sl, "take_profit": tp,
+            "sl_pips": round(sl_distance / pip, 1), "tp_pips": round(tp_distance / pip, 1),
+            "sl_distance": round(sl_distance, 5), "tp_distance": round(tp_distance, 5),
+            "units": int(units) if units == int(units) else units, "min_units": spec["min"],
+            "rr_ratio": round(tp_distance / sl_distance, 2), "atr": round(atr, 5),
+            "margin_required": round(units * margin_unit, 2), "margin_available": round(free, 2),
+            "blocked": warning is not None, "warning": warning,
         }

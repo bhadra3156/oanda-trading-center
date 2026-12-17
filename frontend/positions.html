@@ -474,7 +474,12 @@ function errorBox(title, msg){
 }
 
 // ── PARTIAL CLOSE LOGIC ───────────────────────────────────────────────────────
-function unitsFor(pct){ return pct===100 ? pendingTotalUnits : Math.max(1, Math.floor(pendingTotalUnits*pct/100)); }
+// Gold trades in 0.1 oz steps; everything else here closes in whole units
+function unitsFor(pct){
+  if(pct===100) return pendingTotalUnits;
+  const n = pendingInstName.startsWith('XAU') ? 10 : 1;
+  return Math.min(pendingTotalUnits, Math.max(1, Math.floor(pendingTotalUnits*n*pct/100 + 1e-9))/n);
+}
 
 function setClosePct(pct){
   closePct = pct;
@@ -483,7 +488,7 @@ function setClosePct(pct){
   document.querySelector('.partial-btn.'+map[pct])?.classList.add('active');
 
   const unitsToClose   = unitsFor(pct);
-  const unitsRemaining = pendingTotalUnits - unitsToClose;
+  const unitsRemaining = +(pendingTotalUnits - unitsToClose).toFixed(4);
   const estPnl         = pendingPnl * unitsToClose / (pendingTotalUnits || 1);
 
   document.getElementById('mc-units').textContent     = unitsTxt(unitsToClose) + ' units';

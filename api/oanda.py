@@ -9,9 +9,7 @@ import oandapyV20.endpoints.trades      as trades
 import oandapyV20.endpoints.positions   as positions
 import oandapyV20.endpoints.instruments as instruments
 import oandapyV20.endpoints.pricing     as pricing
-from oandapyV20.contrib.requests import (
-    MarketOrderRequest, TakeProfitDetails, StopLossDetails
-)
+from api import order_guard
 load_dotenv()
 logger = logging.getLogger(__name__)
 
@@ -26,6 +24,7 @@ class OandaClient:
         # A timeout stops one slow OANDA call from hanging the whole server.
         self.client = API(access_token=self.api_key, environment=self.environment,
                           request_params={"timeout": 15})
+        self.market = order_guard.Market(self.client, self.account_id)
         logger.info(f"Oanda connected [{self.environment.upper()}]")
 
     # ── ACCOUNT ───────────────────────────────────────────────────────────────
@@ -230,7 +229,7 @@ class OandaClient:
         r = trades.TradeClose(
             self.account_id,
             tradeID=str(trade_id),
-            data={"units": str(abs(int(units)))}
+            data={"units": f"{abs(float(units)):.4f}".rstrip("0").rstrip(".")}
         )
         self.client.request(r)
         return r.response
@@ -241,22 +240,13 @@ class OandaClient:
         Used for Move to Breakeven and Trail ATR.
         """
         import oandapyV20.endpoints.trades as trades_ep
-        data = {
-            "stopLoss": {
-                "price":       str(round(float(new_sl_price), 5)),
-                "timeInForce": "GTC",
-            }
-        }
-        r = trades_ep.TradeClientExtensions(
-            self.account_id,
-            tradeID=str(trade_id)
-        )
         # Use the correct endpoint for modifying orders
         import oandapyV20.endpoints.orders as orders_ep
         # Get current trade to find the stopLoss order ID
         trade_r = trades_ep.TradeDetails(self.account_id, tradeID=str(trade_id))
         self.client.request(trade_r)
         trade_data = trade_r.response.get("trade", {})
+        new_price  = order_guard.price_text(new_sl_price, self.market.spec(trade_data["instrument"])["dp"])
         sl_order   = trade_data.get("stopLossOrder", {})
         sl_id      = sl_order.get("id")
 
@@ -266,7 +256,7 @@ class OandaClient:
                 "order": {
                     "type":        "STOP_LOSS",
                     "tradeID":     str(trade_id),
-                    "price":       str(round(float(new_sl_price), 5)),
+                    "price":       new_price,
                     "timeInForce": "GTC",
                 }
             }
@@ -283,7 +273,7 @@ class OandaClient:
                 "order": {
                     "type":        "STOP_LOSS",
                     "tradeID":     str(trade_id),
-                    "price":       str(round(float(new_sl_price), 5)),
+                    "price":       new_price,
                     "timeInForce": "GTC",
                 }
             }
@@ -293,16 +283,21 @@ class OandaClient:
 
     # ── ORDERS ────────────────────────────────────────────────────────────────
     def place_order_with_levels(self, instrument, units, stop_loss, take_profit):
-        data = MarketOrderRequest(instrument=instrument, units=int(units)).data
-        data["order"]["stopLossOnFill"]   = StopLossDetails(
-            price=round(float(stop_loss), 5)
-        ).data
-        data["order"]["takeProfitOnFill"] = TakeProfitDetails(
-            price=round(float(take_profit), 5)
-        ).data
+        """Place a market order. Every order, from any page or alert, passes the safety check first."""
+        o = order_guard.check_order(self.market, self.get_account_summary(), self.get_open_trades(),
+                                    instrument, units, stop_loss, take_profit)
+        data = {"order": {
+            "type": "MARKET", "instrument": instrument, "units": o["units"],
+            "timeInForce": "FOK", "positionFill": "DEFAULT",
+            "stopLossOnFill":   {"price": o["stop_loss"],   "timeInForce": "GTC"},
+            "takeProfitOnFill": {"price": o["take_profit"], "timeInForce": "GTC"},
+        }}
         r = orders.OrderCreate(self.account_id, data=data)
         self.client.request(r)
-        logger.info(f"Order placed: {instrument} {units} units")
+        if not r.response.get("orderFillTransaction"):     # OANDA can accept an order, then cancel it
+            why = (r.response.get("orderCancelTransaction") or {}).get("reason", "unknown reason")
+            raise order_guard.OrderRefused(f"OANDA did not fill the order: {why}. No trade was opened.")
+        logger.info(f"Order placed: {instrument} {o['units']} units")
         return r.response
 
     # ── POSITIONS ────────────────────────────────────────────────────────────

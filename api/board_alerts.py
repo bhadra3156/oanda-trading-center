@@ -474,16 +474,24 @@ def execute(trade, oanda, live, now=None):
         units = int(math.floor(rk["allowed"] / (abs(cur - float(trade["sl"])) * f)))
         if units < 1:
             return False, "not enough risk budget left for even 1 unit."
-    placed = []
+    placed, refused = [], None
     for u, which in split_units(units):
         if u < 1:
             continue
         tp = trade["tp"] if which == "t1" else trade.get("tp2") or trade["tp"]
-        oanda.place_order_with_levels(instrument=inst, units=u if buy else -u, stop_loss=trade["sl"], take_profit=tp)
+        try:
+            oanda.place_order_with_levels(instrument=inst, units=u if buy else -u, stop_loss=trade["sl"], take_profit=tp)
+        except Exception as e:
+            if not placed:
+                raise
+            refused = f"The second order was NOT placed: {str(e)[:200]}"    # the first one is live
+            break
         placed.append((u, which.upper(), tp))
     lines = [f"*TRADE PLACED* — {trade['direction']} {NAMES.get(inst, inst)} (grade {trade.get('grade')})",
              f"Price ~`{_fmt(cur, inst)}` · Stop `{trade['sl']}`"]
     lines += [f"{u:,} units → {w} `{tp}`" for u, w, tp in placed]
     lines.append(f"Risk ≈ £{abs(cur - float(trade['sl'])) * sum(p[0] for p in placed) * (f or 0):,.2f}")
+    if refused:
+        lines.append(refused)
     lines.append("Log it in the Trading Machine (Positions → Sync from OANDA) so the journal stays in step.")
     return True, "\n".join(lines)

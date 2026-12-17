@@ -9,8 +9,8 @@ from datetime import datetime, timedelta
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import List, Optional
+from pydantic import BaseModel, Field
+from typing import List, Literal, Optional
 
 load_dotenv()
 
@@ -19,6 +19,7 @@ from api.signals         import SignalEngine
 from api.ai              import GeminiAnalyst
 from api.telegram        import TelegramBot
 from api.supabase_client import SupabaseClient
+from api.order_guard     import OrderRefused
 from api.calculator      import PositionCalculator
 from api.news_check      import get_all_upcoming_events, check_news_blackout
 from api.backtest        import run_backtest
@@ -111,8 +112,8 @@ def _require_trade_key(x_trade_key):
 # ── MODELS ────────────────────────────────────────────────────────────────────
 class OrderRequest(BaseModel):
     instrument:  str
-    direction:   str
-    units:       int
+    direction:   Literal["BUY", "SELL"]
+    units:       float = Field(gt=0)
     stop_loss:   float
     take_profit: float
 
@@ -123,7 +124,7 @@ class CalculatorRequest(BaseModel):
 
 class CloseRequest(BaseModel):
     trade_id: str
-    units:    Optional[int] = None
+    units:    Optional[float] = Field(default=None, gt=0)
 
 class ModifySlRequest(BaseModel):
     trade_id:     str
@@ -602,6 +603,8 @@ async def place_order(order: OrderRequest, x_trade_key: Optional[str] = Header(d
         except Exception:
             pass
         return {"ok": True, "result": result}
+    except OrderRefused as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
