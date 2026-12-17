@@ -42,6 +42,7 @@ def init(oanda):
     return _live
 
 
+CANDLE_GRANS = ["M", "W", "D", "H4", "H1"]
 RO = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
 TOOLS = [
     {"name": "get_board",
@@ -52,6 +53,13 @@ TOOLS = [
      "description": "Live bid/ask/spread for the 13 markets, with spread compared to its recent normal.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
      "annotations": dict(RO, title="Live prices")},
+    {"name": "get_candles",
+     "description": "OANDA mid-price candles for one of the 13 markets, for charts and analysis: monthly, weekly, daily, 4H or 1H. Returns columns t (UTC epoch seconds, candle open), o, h, l, c, v; the last candle may still be forming (lastComplete=false). Read-only.",
+     "inputSchema": {"type": "object", "properties": {
+         "instrument": {"type": "string", "enum": BOARD_INSTRUMENTS, "description": "Market (default XAU_USD, gold)."},
+         "granularity": {"type": "string", "enum": CANDLE_GRANS, "description": "Candle size: M month, W week, D day, H4, H1 (default D)."},
+         "count": {"type": "integer", "minimum": 1, "maximum": 1500, "description": "How many candles, newest last (default 300)."}}, "additionalProperties": False},
+     "annotations": dict(RO, title="Candles")},
     {"name": "get_account_state",
      "description": "OANDA account balance, NAV, margin, open trades (with stop/target) and recent closed trades. Read-only.",
      "inputSchema": {"type": "object", "properties": {"closed": {"type": "integer", "minimum": 1, "maximum": 500, "description": "How many recent closed trades to include (default 100)."}}, "additionalProperties": False},
@@ -69,6 +77,11 @@ def _run_tool(name, args):
     if name == "get_prices":
         data = _live.prices()
         return {"kind": "otm-prices", "at": datetime.now(timezone.utc).isoformat(), "prices": data}
+    if name == "get_candles":
+        inst, gran = args.get("instrument") or "XAU_USD", args.get("granularity") or "D"
+        if inst not in BOARD_INSTRUMENTS or gran not in CANDLE_GRANS:
+            raise ValueError("unknown market or candle size")
+        return _live.candle_table(inst, gran, max(1, min(int(args.get("count") or 300), 1500)))
     if name == "get_account_state":
         n = max(1, min(int(args.get("closed") or 100), 500))
         snap = build_snapshot(_oanda.get_account_summary(), _oanda.get_open_trades(), _oanda.get_trade_history(count=n))

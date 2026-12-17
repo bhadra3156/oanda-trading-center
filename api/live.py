@@ -409,6 +409,7 @@ class LiveBoard:
         self._prices = None
         self._spreads = {i: deque(maxlen=300) for i in BOARD_INSTRUMENTS}
         self._books = {}
+        self._tables = {}
         self._pool = ThreadPoolExecutor(max_workers=8)
 
     # -- raw OANDA reads --
@@ -423,6 +424,25 @@ class LiveBoard:
             m = c.get("mid", {})
             out.append({"time": c["time"], "open": float(m["o"]), "high": float(m["h"]), "low": float(m["l"]),
                         "close": float(m["c"]), "volume": int(c.get("volume", 0)), "complete": done})
+        return out
+
+    def candle_table(self, inst, gran, count, max_age=45):
+        """Candles for charts, forming candle included, as compact columns (t = UTC epoch seconds). Read-only."""
+        key, now = (inst, gran, count), time.time()
+        hit = self._tables.get(key)
+        if hit and now - hit[0] < max_age:
+            return hit[1]
+        rows = self.candles(inst, gran, count, include_live=True)
+        if not rows:
+            raise ValueError(f"no candles returned for {inst} {gran}")
+        out = {"kind": "otm-candles", "instrument": inst, "granularity": gran, "price": "mid",
+               "at": datetime.now(timezone.utc).isoformat(), "lastComplete": rows[-1]["complete"],
+               "t": [int(datetime.fromisoformat(r["time"][:19] + "+00:00").timestamp()) for r in rows],
+               "o": [r["open"] for r in rows], "h": [r["high"] for r in rows],
+               "l": [r["low"] for r in rows], "c": [r["close"] for r in rows], "v": [r["volume"] for r in rows]}
+        if len(self._tables) > 60:
+            self._tables.clear()
+        self._tables[key] = (now, out)
         return out
 
     def prices(self, max_age=20):
